@@ -1,0 +1,16 @@
+# Virtual environment
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Environment & API keys
+.env
+
+# ChromaDB vector store data
+data/
+
+# OS / IDE files
+.DS_Store
+.vscode/
+.idea/

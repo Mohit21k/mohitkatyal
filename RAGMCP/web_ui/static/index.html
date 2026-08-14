@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Developer Knowledge Base | RAG & MCP Explorer</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div class="app-layout">
+        <!-- Sidebar Navigation -->
+        <aside class="sidebar">
+            <div class="brand">
+                <div class="brand-icon">⚡</div>
+                <div class="brand-text">
+                    <h2>RAG & MCP</h2>
+                    <span>Developer Knowledge Hub</span>
+                </div>
+            </div>
+
+            <nav class="nav-menu">
+                <button class="nav-item active" data-tab="overview">
+                    <span class="icon">📊</span> Overview & Metrics
+                </button>
+                <button class="nav-item" data-tab="ingest">
+                    <span class="icon">📁</span> Ingestion Pipeline
+                </button>
+                <button class="nav-item" data-tab="search">
+                    <span class="icon">🔍</span> Hybrid Search Inspector
+                </button>
+                <button class="nav-item" data-tab="rag">
+                    <span class="icon">💬</span> Grounded RAG Chat
+                </button>
+                <button class="nav-item" data-tab="mcp">
+                    <span class="icon">🔌</span> MCP Protocol Explorer
+                </button>
+            </nav>
+
+            <div class="sidebar-footer">
+                <div class="status-indicator">
+                    <span class="dot"></span>
+                    <span id="system-status">System Ready</span>
+                </div>
+                <div class="mode-badge">Zero-Key / Local Ready</div>
+            </div>
+        </aside>
+
+        <!-- Main Content Workspace -->
+        <main class="main-content">
+            <!-- Header Bar -->
+            <header class="top-bar">
+                <h1 id="page-title">Overview & System Metrics</h1>
+                <div class="header-actions">
+                    <button id="btn-refresh-stats" class="btn btn-secondary">↻ Refresh Data</button>
+                </div>
+            </header>
+
+            <!-- Tab 1: Overview & Metrics -->
+            <section id="tab-overview" class="tab-page active">
+                <div class="stats-grid">
+                    <div class="stat-card">
+                        <div class="stat-header">Total Chunks</div>
+                        <div class="stat-value" id="stat-chunks">0</div>
+                        <div class="stat-sub">Indexed vector fragments</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-header">Indexed Documents</div>
+                        <div class="stat-value" id="stat-docs">0</div>
+                        <div class="stat-sub">Code & Markdown files</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-header">Embedding Model</div>
+                        <div class="stat-value text-sm" id="stat-model">all-MiniLM-L6-v2</div>
+                        <div class="stat-sub">SentenceTransformers</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-header">Vector Engine</div>
+                        <div class="stat-value text-sm" id="stat-db">ChromaDB</div>
+                        <div class="stat-sub">Local Cosine Similarity</div>
+                    </div>
+                </div>
+
+                <div class="panel-card mt-6">
+                    <div class="card-header">
+                        <h3>Indexed Source Documents</h3>
+                        <span class="badge" id="source-count-badge">0 sources</span>
+                    </div>
+                    <div class="table-container">
+                        <table class="data-table" id="sources-table">
+                            <thead>
+                                <tr>
+                                    <th>File Name</th>
+                                    <th>Type</th>
+                                    <th>Chunks</th>
+                                    <th>Source Path</th>
+                                </tr>
+                            </thead>
+                            <tbody id="sources-tbody">
+                                <tr><td colspan="4" class="text-muted">Loading documents...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Tab 2: Ingestion Pipeline -->
+            <section id="tab-ingest" class="tab-page">
+                <div class="panel-card">
+                    <div class="card-header">
+                        <h3>Ingest File or Folder</h3>
+                    </div>
+                    <p class="description">
+                        Provide a local path to a codebase folder, Markdown file, or sample data directory to slice and vectorize into ChromaDB.
+                    </p>
+                    <div class="form-group mt-4">
+                        <label for="ingest-path-input">File or Directory Path:</label>
+                        <div class="input-with-button">
+                            <input type="text" id="ingest-path-input" placeholder="/Users/mohitkatyal/RAGMCP/sample_data" value="/Users/mohitkatyal/RAGMCP/sample_data">
+                            <button id="btn-ingest-path" class="btn btn-primary">Ingest & Vectorize</button>
+                        </div>
+                    </div>
+                    <div class="quick-sample-buttons mt-3">
+                        <button class="btn btn-outline btn-sm" onclick="setIngestPath('sample_data/codebase')">Ingest Sample Codebase</button>
+                        <button class="btn btn-outline btn-sm" onclick="setIngestPath('sample_data/docs')">Ingest Sample Architecture Docs</button>
+                        <button class="btn btn-outline btn-sm" onclick="setIngestPath('sample_data')">Ingest Entire Sample Suite</button>
+                    </div>
+
+                    <div id="ingest-result" class="result-box hidden mt-4"></div>
+                </div>
+            </section>
+
+            <!-- Tab 3: Hybrid Search Inspector -->
+            <section id="tab-search" class="tab-page">
+                <div class="panel-card">
+                    <div class="card-header">
+                        <h3>Compare Retrieval Algorithms</h3>
+                    </div>
+                    <p class="description">
+                        Test how **Vector Similarity (Dense)**, **BM25 (Sparse Keyword)**, and **Hybrid Reciprocal Rank Fusion (RRF)** retrieve context.
+                    </p>
+                    <div class="search-bar-container mt-4">
+                        <input type="text" id="search-query-input" placeholder="Try: 'how does auth token verification work?' or 'RRF formula'" value="auth token verification">
+                        <select id="search-mode-select">
+                            <option value="hybrid">Hybrid RRF (Recommended)</option>
+                            <option value="vector">Vector Cosine Search</option>
+                            <option value="bm25">BM25 Keyword Search</option>
+                        </select>
+                        <button id="btn-run-search" class="btn btn-primary">Search</button>
+                    </div>
+
+                    <div class="results-header mt-6">
+                        <h4>Search Results</h4>
+                        <span id="search-results-count" class="badge">0 items</span>
+                    </div>
+
+                    <div id="search-results-list" class="results-grid mt-3">
+                        <div class="empty-state">Enter a query above to inspect search results.</div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Tab 4: Grounded RAG Chat -->
+            <section id="tab-rag" class="tab-page">
+                <div class="chat-container">
+                    <div class="chat-messages" id="chat-messages">
+                        <div class="message system-msg">
+                            <div class="avatar">⚡</div>
+                            <div class="msg-content">
+                                <strong>Developer RAG Assistant</strong><br>
+                                Ask any question about your indexed codebase or documents. I will retrieve context and provide line-by-line citations!
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="chat-input-area">
+                        <input type="text" id="chat-input" placeholder="Ask: 'Explain the authentication controller' or 'How is chunking implemented?'...">
+                        <button id="btn-send-chat" class="btn btn-primary">Ask RAG</button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Tab 5: MCP Protocol Explorer -->
+            <section id="tab-mcp" class="tab-page">
+                <div class="panel-card">
+                    <div class="card-header">
+                        <h3>Model Context Protocol (MCP) Server Inspector</h3>
+                    </div>
+                    <p class="description">
+                        Inspect the <strong>Tools</strong>, <strong>Resources</strong>, and <strong>Prompts</strong> exposed by your Python FastMCP server.
+                    </p>
+
+                    <div class="mcp-grid mt-4">
+                        <!-- Tools Section -->
+                        <div class="mcp-column">
+                            <h4>🛠️ Exposed Tools</h4>
+                            <div id="mcp-tools-list" class="mcp-item-list">Loading tools...</div>
+                        </div>
+
+                        <!-- Resources Section -->
+                        <div class="mcp-column">
+                            <h4>📄 Exposed Resources</h4>
+                            <div id="mcp-resources-list" class="mcp-item-list">Loading resources...</div>
+                        </div>
+
+                        <!-- Prompts Section -->
+                        <div class="mcp-column">
+                            <h4>💡 Exposed Prompts</h4>
+                            <div id="mcp-prompts-list" class="mcp-item-list">Loading prompts...</div>
+                        </div>
+                    </div>
+
+                    <div class="panel-card mt-6">
+                        <div class="card-header">
+                            <h3>Test MCP Tool Execution</h3>
+                        </div>
+                        <div class="form-group mt-3">
+                            <label for="mcp-tool-select">Select Tool:</label>
+                            <select id="mcp-tool-select">
+                                <option value="ask_rag">ask_rag(query, top_k)</option>
+                                <option value="hybrid_search">hybrid_search(query, top_k)</option>
+                                <option value="semantic_search">semantic_search(query, top_k)</option>
+                                <option value="list_indexed_documents">list_indexed_documents()</option>
+                            </select>
+                        </div>
+                        <div class="form-group mt-3">
+                            <label for="mcp-tool-args">Arguments (JSON format):</label>
+                            <textarea id="mcp-tool-args" rows="3">{"query": "JWT token verification", "top_k": 3}</textarea>
+                        </div>
+                        <button id="btn-invoke-mcp" class="btn btn-accent mt-2">Execute MCP Tool Call</button>
+
+                        <div id="mcp-response-box" class="code-box hidden mt-4"></div>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>
