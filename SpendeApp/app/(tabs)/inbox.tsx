@@ -1,5 +1,14 @@
-import React, { useState, useEffect } from 'react';
-import { StyleSheet, FlatList, TouchableOpacity, ScrollView, Alert, TextInput, ActivityIndicator } from 'react-native';
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  StyleSheet,
+  FlatList,
+  Pressable,
+  ScrollView,
+  TextInput,
+  ActivityIndicator,
+  RefreshControl,
+  Platform,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -7,7 +16,17 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Text, View } from '@/components/Themed';
 import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
+import { useToast } from '@/components/Toast';
 import { supabase } from '@/lib/supabase';
+import { insertExpenseResilient, updateExpenseResilient } from '@/lib/expenses';
+import { saveMerchantRule, lookupLocalMerchantCategory } from '@/lib/merchantRules';
+import {
+  CATEGORIES,
+  getCategoryMeta,
+  formatINR,
+  SUPABASE_FUNCTIONS_URL,
+  SplitType,
+} from '@/constants/categories';
 
 type PendingExpense = {
   id: string;
@@ -18,92 +37,143 @@ type PendingExpense = {
   user: 'Mohit' | 'Ankita';
 };
 
-const INITIAL_PENDING: PendingExpense[] = [
-  {
-    id: '1',
-    amount: 85.50,
-    merchant: 'Gusto Restaurant',
-    suggestedCategory: 'Dining',
-    date: 'Today, 8:45 PM',
-  },
-  {
-    id: '2',
-    amount: 16.70,
-    merchant: 'Uber',
-    suggestedCategory: 'Transport',
-    date: 'Today, 9:15 AM',
-  },
-];
+type DraftSMS = {
+  id: string;
+  rawText: string;
+  spender: 'Mohit' | 'Ankita';
+  timestamp: string;
+};
 
-const CATEGORIES = ['Groceries', 'Dining', 'Bills', 'Transport', 'Shopping', 'Leisure', 'Medical', 'Recurring Expense', 'Misc'];
-
-function ExpenseCard({ item, onApprove, onDiscard }: { item: PendingExpense, onApprove: (id: string, cat: string, comment: string) => void, onDiscard: (id: string) => void }) {
+function ExpenseCard({
+  item,
+  onApprove,
+  onDiscard,
+}: {
+  item: PendingExpense;
+  onApprove: (id: string, merchant: string, cat: string, comment: string, splitType: SplitType) => void;
+  onDiscard: (id: string) => void;
+}) {
   const [selectedCategory, setSelectedCategory] = useState(item.suggestedCategory || 'Misc');
+  const [splitType, setSplitType] = useState<SplitType>('shared');
   const [commentText, setCommentText] = useState('');
   const colorScheme = useColorScheme() ?? 'dark';
-  
-  // Make sure the selected category is actually in our list, otherwise default to Misc or add it
-  const displayCategories = CATEGORIES.includes(selectedCategory) ? CATEGORIES : [selectedCategory, ...CATEGORIES];
+  const meta = getCategoryMeta(selectedCategory);
+
+  const displayCategories = (CATEGORIES as readonly string[]).includes(selectedCategory)
+    ? [...CATEGORIES]
+    : [selectedCategory, ...CATEGORIES];
 
   return (
     <View style={styles.card} lightColor="#ffffff" darkColor="#16171d">
-      <View style={styles.cardHeader}>
-        <Text style={styles.merchant}>{item.merchant}</Text>
-        <Text style={styles.amount}>₹{item.amount.toFixed(2)}</Text>
+      <View style={styles.cardHeader} lightColor="transparent" darkColor="transparent">
+        <View style={styles.merchantGroup} lightColor="transparent" darkColor="transparent">
+          <View style={[styles.catBadge, { backgroundColor: meta.bg }]}>
+            <Ionicons name={meta.icon} size={18} color={meta.color} />
+          </View>
+          <View style={{ flex: 1 }} lightColor="transparent" darkColor="transparent">
+            <Text style={styles.merchant} numberOfLines={1}>
+              {item.merchant}
+            </Text>
+            <Text style={styles.date}>
+              {item.date} •{' '}
+              <Text style={{ color: item.user === 'Mohit' ? '#ff9f0a' : '#0a84ff', fontWeight: '700' }}>
+                {item.user}
+              </Text>
+            </Text>
+          </View>
+        </View>
+        <Text style={styles.amount}>{formatINR(item.amount)}</Text>
       </View>
-      <View style={styles.cardBody}>
-        <Text style={styles.date}>{item.date}</Text>
+
+      {/* Split Mode Selector */}
+      <View style={styles.splitRow} lightColor="transparent" darkColor="transparent">
+        {(
+          [
+            { key: 'shared', label: '50/50 Shared' },
+            { key: 'personal', label: 'Personal' },
+          ] as const
+        ).map((opt) => (
+          <Pressable
+            key={opt.key}
+            onPress={() => setSplitType(opt.key)}
+            style={[styles.splitPill, splitType === opt.key && styles.splitPillActive]}
+          >
+            <Text style={[styles.splitPillText, splitType === opt.key && styles.splitPillTextActive]}>
+              {opt.label}
+            </Text>
+          </Pressable>
+        ))}
       </View>
-      
+
+      {/* Category Selector */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.categoryScroll}>
-        {displayCategories.map(cat => (
-          <TouchableOpacity 
-            key={cat} 
+        {displayCategories.map((cat) => (
+          <Pressable
+            key={cat}
             onPress={() => setSelectedCategory(cat)}
             style={[styles.categoryPill, selectedCategory === cat && styles.categoryPillActive]}
           >
-            <Text style={[styles.categoryPillText, selectedCategory === cat && styles.categoryPillTextActive]}>{cat}</Text>
-          </TouchableOpacity>
+            <Text style={[styles.categoryPillText, selectedCategory === cat && styles.categoryPillTextActive]}>
+              {cat}
+            </Text>
+          </Pressable>
         ))}
       </ScrollView>
 
       <TextInput
-        style={[styles.commentInput, { color: Colors[colorScheme].text, borderColor: colorScheme === 'dark' ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)' }]}
-        placeholder="Add note/comment (optional)..."
-        placeholderTextColor="#888"
+        style={[
+          styles.commentInput,
+          {
+            color: Colors[colorScheme].text,
+            borderColor: colorScheme === 'dark' ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)',
+          },
+        ]}
+        placeholder="Add a note (optional)..."
+        placeholderTextColor="#8e8e93"
         value={commentText}
         onChangeText={setCommentText}
       />
-      
+
       <View style={styles.actions} lightColor="transparent" darkColor="transparent">
-        <TouchableOpacity 
-          style={[styles.actionBtn, styles.discardBtn]} 
-          onPress={() => onDiscard(item.id)}>
-          <Text style={[styles.actionText, { color: '#ff453a' }]}>✕ Discard</Text>
-        </TouchableOpacity>
-        
-        <TouchableOpacity 
-          style={[styles.actionBtn, styles.approveBtn]} 
-          onPress={() => onApprove(item.id, selectedCategory, commentText)}>
-          <Text style={[styles.actionText, { color: '#32d74b' }]}>✓ Approve</Text>
-        </TouchableOpacity>
+        <Pressable
+          style={({ pressed }) => [styles.actionBtn, styles.discardBtn, { opacity: pressed ? 0.75 : 1 }]}
+          onPress={() => onDiscard(item.id)}
+        >
+          <Ionicons name="close" size={16} color="#ff453a" />
+          <Text style={[styles.actionText, { color: '#ff453a' }]}>Discard</Text>
+        </Pressable>
+
+        <Pressable
+          style={({ pressed }) => [styles.actionBtn, styles.approveBtn, { opacity: pressed ? 0.8 : 1 }]}
+          onPress={() => onApprove(item.id, item.merchant, selectedCategory, commentText, splitType)}
+        >
+          <Ionicons name="checkmark" size={16} color="#34c759" />
+          <Text style={[styles.actionText, { color: '#34c759' }]}>Approve</Text>
+        </Pressable>
       </View>
     </View>
   );
 }
 
-function DraftRow({ 
-  draft, 
-  onRetry, 
-  onDiscard, 
+function DraftRow({
+  draft,
+  onRetry,
+  onDiscard,
   onSaveManual,
-  colorScheme
-}: { 
-  draft: DraftSMS, 
-  onRetry: (id: string, text: string, spender: 'Mohit' | 'Ankita') => void, 
-  onDiscard: (id: string) => void,
-  onSaveManual: (id: string, text: string, spender: 'Mohit' | 'Ankita', amount: string, merchant: string, category: string) => void,
-  colorScheme: 'dark' | 'light'
+  colorScheme,
+}: {
+  draft: DraftSMS;
+  onRetry: (id: string, text: string, spender: 'Mohit' | 'Ankita') => void;
+  onDiscard: (id: string) => void;
+  onSaveManual: (
+    id: string,
+    text: string,
+    spender: 'Mohit' | 'Ankita',
+    amount: string,
+    merchant: string,
+    category: string
+  ) => void;
+  colorScheme: 'dark' | 'light';
 }) {
   const [manualAmount, setManualAmount] = useState('');
   const [manualMerchant, setManualMerchant] = useState('');
@@ -112,11 +182,12 @@ function DraftRow({
 
   useEffect(() => {
     const rxAmt = /(?:Rs\.?|INR|Amt:?)\s*([\d,]+(?:\.\d{2})?)/i;
-    const rxMer = /(?:spent\s+at|spent\s+on|paid\s+to|transfer\s+to|vpa\s+to|to)\s+([A-Za-z0-9\s*#&-]+?)(?=\s+on|\s+at|\s+using|\s+via|\s+date|\s+ref|\s+txn|\.|$)/i;
-    
+    const rxMer =
+      /(?:spent\s+at|spent\s+on|paid\s+to|transfer\s+to|vpa\s+to|to)\s+([A-Za-z0-9\s*#&-]+?)(?=\s+on|\s+at|\s+using|\s+via|\s+date|\s+ref|\s+txn|\.|$)/i;
+
     const amtMatch = draft.rawText.match(rxAmt);
     const merMatch = draft.rawText.match(rxMer);
-    
+
     if (amtMatch) setManualAmount(amtMatch[1].replace(/,/g, ''));
     if (merMatch) setManualMerchant(merMatch[1].trim());
   }, [draft.rawText]);
@@ -124,17 +195,17 @@ function DraftRow({
   return (
     <View style={styles.draftCard} lightColor="#ffffff" darkColor="#16171d">
       <Text style={styles.draftMeta}>
-        Spender: {draft.spender} • Received: {draft.timestamp}
+        {draft.spender} • Received {draft.timestamp}
       </Text>
-      <Text style={styles.draftRawText} lightColor="#666" darkColor="#ccc">
+      <Text style={styles.draftRawText} lightColor="#666" darkColor="#b8b8c2">
         "{draft.rawText}"
       </Text>
 
       {isEditing ? (
-        <View style={styles.draftEditForm} lightColor="transparent" darkColor="transparent">
-          <View style={{ flexDirection: 'row', gap: 10, marginVertical: 8 }} lightColor="transparent" darkColor="transparent">
+        <View style={{ marginTop: 10 }} lightColor="transparent" darkColor="transparent">
+          <View style={{ flexDirection: 'row', gap: 10, marginBottom: 10 }} lightColor="transparent" darkColor="transparent">
             <View style={{ flex: 1 }} lightColor="transparent" darkColor="transparent">
-              <Text style={styles.draftFormLabel}>Amount (₹):</Text>
+              <Text style={styles.draftFormLabel}>Amount (₹)</Text>
               <TextInput
                 style={[styles.draftInput, { color: Colors[colorScheme].text }]}
                 keyboardType="numeric"
@@ -145,7 +216,7 @@ function DraftRow({
               />
             </View>
             <View style={{ flex: 2 }} lightColor="transparent" darkColor="transparent">
-              <Text style={styles.draftFormLabel}>Merchant:</Text>
+              <Text style={styles.draftFormLabel}>Merchant</Text>
               <TextInput
                 style={[styles.draftInput, { color: Colors[colorScheme].text }]}
                 value={manualMerchant}
@@ -156,97 +227,119 @@ function DraftRow({
             </View>
           </View>
 
-          <View style={{ marginBottom: 12 }} lightColor="transparent" darkColor="transparent">
-            <Text style={styles.draftFormLabel}>Category:</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexDirection: 'row', gap: 6, marginTop: 4 }}>
-              {CATEGORIES.map(cat => (
-                <TouchableOpacity
-                  key={cat}
-                  onPress={() => setManualCategory(cat)}
-                  style={[
-                    styles.draftCatPill,
-                    manualCategory === cat && styles.draftCatPillActive
-                  ]}
-                >
-                  <Text style={[
-                    styles.draftCatText,
-                    manualCategory === cat && styles.draftCatTextActive
-                  ]}>{cat}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </View>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+            {CATEGORIES.map((cat) => (
+              <Pressable
+                key={cat}
+                onPress={() => setManualCategory(cat)}
+                style={[styles.categoryPill, manualCategory === cat && styles.categoryPillActive]}
+              >
+                <Text style={[styles.categoryPillText, manualCategory === cat && styles.categoryPillTextActive]}>
+                  {cat}
+                </Text>
+              </Pressable>
+            ))}
+          </ScrollView>
 
-          <View style={{ flexDirection: 'row', gap: 10 }} lightColor="transparent" darkColor="transparent">
-            <TouchableOpacity 
-              style={[styles.draftActionBtn, styles.draftCancelBtn]}
-              onPress={() => setIsEditing(false)}
+          <View style={{ flexDirection: 'row', gap: 8 }} lightColor="transparent" darkColor="transparent">
+            <Pressable style={[styles.draftBtn, styles.draftCancelBtn]} onPress={() => setIsEditing(false)}>
+              <Text style={{ color: '#8e8e93', fontWeight: '700', fontSize: 12 }}>Cancel</Text>
+            </Pressable>
+            <Pressable
+              style={[styles.draftBtn, styles.approveBtn]}
+              onPress={() =>
+                onSaveManual(draft.id, draft.rawText, draft.spender, manualAmount, manualMerchant, manualCategory)
+              }
             >
-              <Text style={{ color: '#8e8e93', fontWeight: '700', fontSize: 13 }}>Cancel</Text>
-            </TouchableOpacity>
-            <TouchableOpacity 
-              style={[styles.draftActionBtn, styles.draftSaveBtn]}
-              onPress={() => onSaveManual(draft.id, draft.rawText, draft.spender, manualAmount, manualMerchant, manualCategory)}
-            >
-              <Text style={{ color: '#34c759', fontWeight: '700', fontSize: 13 }}>✓ Save Entry</Text>
-            </TouchableOpacity>
+              <Text style={{ color: '#34c759', fontWeight: '700', fontSize: 12 }}>Save Entry</Text>
+            </Pressable>
           </View>
         </View>
       ) : (
         <View style={styles.draftActions} lightColor="transparent" darkColor="transparent">
-          <TouchableOpacity 
-            style={[styles.draftBtn, styles.draftDiscardBtn]} 
-            onPress={() => onDiscard(draft.id)}
-          >
-            <Text style={styles.draftBtnTextRed}>✕ Discard</Text>
-          </TouchableOpacity>
-          
-          <TouchableOpacity 
-            style={[styles.draftBtn, styles.draftManualBtn]} 
-            onPress={() => setIsEditing(true)}
-          >
-            <Text style={styles.draftBtnTextBlue}>✏️ Manual</Text>
-          </TouchableOpacity>
-          
-          <TouchableOpacity 
-            style={[styles.draftBtn, styles.draftRetryBtn]} 
+          <Pressable style={[styles.draftBtn, styles.discardBtn]} onPress={() => onDiscard(draft.id)}>
+            <Text style={{ color: '#ff453a', fontWeight: '700', fontSize: 12 }}>Discard</Text>
+          </Pressable>
+          <Pressable style={[styles.draftBtn, styles.draftManualBtn]} onPress={() => setIsEditing(true)}>
+            <Text style={{ color: '#0a84ff', fontWeight: '700', fontSize: 12 }}>Manual</Text>
+          </Pressable>
+          <Pressable
+            style={[styles.draftBtn, styles.approveBtn]}
             onPress={() => onRetry(draft.id, draft.rawText, draft.spender)}
           >
-            <Text style={styles.draftBtnTextGreen}>🔄 Retry AI</Text>
-          </TouchableOpacity>
+            <Text style={{ color: '#34c759', fontWeight: '700', fontSize: 12 }}>Retry AI</Text>
+          </Pressable>
         </View>
       )}
     </View>
   );
 }
 
-type DraftSMS = {
-  id: string;
-  rawText: string;
-  spender: 'Mohit' | 'Ankita';
-  timestamp: string;
-};
-
 export default function InboxScreen() {
+  const { showToast, confirm } = useToast();
+  const colorScheme = useColorScheme() ?? 'dark';
+  const isDark = colorScheme === 'dark';
+
   const [expenses, setExpenses] = useState<PendingExpense[]>([]);
   const [drafts, setDrafts] = useState<DraftSMS[]>([]);
   const [filterMode, setFilterMode] = useState<'All' | 'Mohit' | 'Ankita'>('All');
   const [isExpanded, setIsExpanded] = useState(false);
   const [smsText, setSmsText] = useState('');
   const [isParsing, setIsParsing] = useState(false);
+  const [isScanning, setIsScanning] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [smsSpender, setSmsSpender] = useState<'Mohit' | 'Ankita'>('Mohit');
-  const colorScheme = useColorScheme() ?? 'dark';
 
   useEffect(() => {
-    if (filterMode !== 'All') {
-      setSmsSpender(filterMode);
-    }
+    if (filterMode !== 'All') setSmsSpender(filterMode);
   }, [filterMode]);
+
+  const loadDrafts = async () => {
+    try {
+      const existing = await AsyncStorage.getItem('failed_sms_drafts');
+      if (existing) setDrafts(JSON.parse(existing));
+    } catch {}
+  };
+
+  const fetchExpenses = useCallback(async () => {
+    try {
+      const { data, error } = await supabase
+        .from('expenses')
+        .select('*')
+        .eq('status', 'pending')
+        .order('created_at', { ascending: false });
+
+      if (error) throw error;
+
+      if (data) {
+        const formatted: PendingExpense[] = data.map((d) => ({
+          id: d.id,
+          amount: Number(d.amount),
+          merchant: d.merchant || 'Unknown',
+          suggestedCategory: d.category || 'Misc',
+          date: new Date(d.created_at).toLocaleDateString([], {
+            month: 'short',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          user: d.user_id === 'mohit' ? 'Mohit' : 'Ankita',
+        }));
+        setExpenses(formatted);
+        await AsyncStorage.setItem('cached_pending_expenses', JSON.stringify(formatted));
+      }
+    } catch {
+      const cached = await AsyncStorage.getItem('cached_pending_expenses');
+      if (cached) setExpenses(JSON.parse(cached));
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
 
   useEffect(() => {
     fetchExpenses();
     loadDrafts();
-    
+
     const subscription = supabase
       .channel('expenses_channel')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, () => {
@@ -257,182 +350,147 @@ export default function InboxScreen() {
     return () => {
       subscription.unsubscribe();
     };
-  }, []);
+  }, [fetchExpenses]);
 
-  const loadDrafts = async () => {
-    try {
-      const existing = await AsyncStorage.getItem('failed_sms_drafts');
-      if (existing) {
-        setDrafts(JSON.parse(existing));
-      }
-    } catch (e) {
-      console.warn('Failed to load drafts', e);
-    }
-  };
+  const handleApprove = async (
+    id: string,
+    merchant: string,
+    finalCategory: string,
+    commentText: string,
+    splitType: SplitType
+  ) => {
+    setExpenses((prev) => prev.filter((e) => e.id !== id));
 
-  const fetchExpenses = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('expenses')
-        .select('*')
-        .eq('status', 'pending')
-        .order('created_at', { ascending: false });
-        
-      if (error) throw error;
-      
-      if (data) {
-        const formatted = data.map(d => ({
-          id: d.id,
-          amount: Number(d.amount),
-          merchant: d.merchant,
-          suggestedCategory: d.category,
-          date: new Date(d.created_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}),
-          user: d.user_id === 'mohit' ? 'Mohit' : 'Ankita'
-        }));
-        setExpenses(formatted);
-        
-        // Cache locally
-        await AsyncStorage.setItem('cached_pending_expenses', JSON.stringify(formatted));
-      }
-    } catch (err) {
-      console.warn('Supabase fetch pending failed, loading local cache', err);
-      const cached = await AsyncStorage.getItem('cached_pending_expenses');
-      if (cached) {
-        setExpenses(JSON.parse(cached));
-      }
-    }
-  };
+    const { error } = await updateExpenseResilient(id, {
+      status: 'approved',
+      category: finalCategory,
+      comment: commentText.trim(),
+      split_type: splitType,
+    });
 
-  const handleApprove = async (id: string, finalCategory: string, commentText: string) => {
-    // Optimistically update the UI instantly
-    setExpenses(prev => prev.filter(e => e.id !== id));
-    
-    try {
-      const { error } = await supabase
-        .from('expenses')
-        .update({ 
-          status: 'approved', 
-          category: finalCategory,
-          comment: commentText 
-        })
-        .eq('id', id);
-        
-      if (error) {
-        fetchExpenses();
-        alert('Failed to approve transaction: ' + error.message);
-      }
-    } catch (err) {
+    if (error) {
       fetchExpenses();
-      alert('Error approving transaction.');
+      showToast('Failed to approve: ' + error.message, 'error');
+    } else {
+      await saveMerchantRule(merchant, finalCategory);
+      showToast(`Saved to ${finalCategory} • Rule remembered`, 'success');
     }
+  };
+
+  const handleBulkApprove = () => {
+    const targets = displayedExpenses;
+    if (targets.length === 0) return;
+
+    confirm({
+      title: `Approve ${targets.length} Expenses?`,
+      message: `All ${targets.length} pending expenses will be approved with their suggested categories.`,
+      confirmLabel: 'Approve All',
+      onConfirm: async () => {
+        const ids = targets.map((t) => t.id);
+        setExpenses((prev) => prev.filter((e) => !ids.includes(e.id)));
+
+        const { error } = await supabase
+          .from('expenses')
+          .update({ status: 'approved' })
+          .in('id', ids);
+
+        if (error) {
+          fetchExpenses();
+          showToast('Bulk approve failed', 'error');
+        } else {
+          showToast(`Approved ${targets.length} expenses`, 'success');
+        }
+      },
+    });
   };
 
   const handleDiscard = async (id: string) => {
-    // Optimistically update the UI instantly
-    setExpenses(prev => prev.filter(e => e.id !== id));
-    
-    try {
-      const { error } = await supabase.from('expenses').update({ status: 'discarded' }).eq('id', id);
-      if (error) {
-        fetchExpenses();
-        alert('Failed to discard transaction: ' + error.message);
-      }
-    } catch (err) {
+    setExpenses((prev) => prev.filter((e) => e.id !== id));
+    const { error } = await supabase.from('expenses').update({ status: 'discarded' }).eq('id', id);
+    if (error) {
       fetchExpenses();
-      alert('Error discarding transaction.');
+      showToast('Failed to discard transaction', 'error');
+    } else {
+      showToast('Transaction discarded', 'info');
     }
   };
 
   const saveToDrafts = async (rawText: string, spender: 'Mohit' | 'Ankita') => {
-    try {
-      const newDraft: DraftSMS = {
-        id: Math.random().toString(),
-        rawText,
-        spender,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      };
-      const updated = [newDraft, ...drafts];
-      setDrafts(updated);
-      await AsyncStorage.setItem('failed_sms_drafts', JSON.stringify(updated));
-    } catch (e) {
-      console.warn('Failed to save draft', e);
-    }
+    const newDraft: DraftSMS = {
+      id: `${Date.now()}-${Math.random()}`,
+      rawText,
+      spender,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    };
+    const updated = [newDraft, ...drafts];
+    setDrafts(updated);
+    await AsyncStorage.setItem('failed_sms_drafts', JSON.stringify(updated));
   };
 
   const handleDiscardDraft = async (draftId: string) => {
-    const updated = drafts.filter(d => d.id !== draftId);
+    const updated = drafts.filter((d) => d.id !== draftId);
     setDrafts(updated);
     await AsyncStorage.setItem('failed_sms_drafts', JSON.stringify(updated));
   };
 
   const handleSaveDraftManually = async (
-    draftId: string, 
-    rawText: string, 
-    spender: 'Mohit' | 'Ankita', 
-    amountStr: string, 
-    merchantStr: string, 
+    draftId: string,
+    rawText: string,
+    spender: 'Mohit' | 'Ankita',
+    amountStr: string,
+    merchantStr: string,
     categoryStr: string
   ) => {
     const amount = Number(amountStr);
     if (isNaN(amount) || amount <= 0) {
-      alert("Please enter a valid amount.");
+      showToast('Enter a valid amount', 'error');
       return;
     }
     const merchant = merchantStr.trim() || 'Manual Entry';
     const category = categoryStr || 'Misc';
-    const dbUserId = spender.toLowerCase();
 
-    try {
-      const { error } = await supabase
-        .from('expenses')
-        .insert({
-          amount,
-          merchant,
-          category,
-          status: 'pending',
-          user_id: dbUserId,
-          raw_sms: rawText,
-          comment: 'Saved manually from offline draft'
-        });
+    const { error } = await insertExpenseResilient({
+      amount,
+      merchant,
+      category,
+      status: 'pending',
+      user_id: spender.toLowerCase(),
+      raw_sms: rawText,
+      comment: 'Saved manually from offline draft',
+      entry_type: 'expense',
+    });
 
-      if (error) {
-        alert("Failed to save manually: " + error.message);
-      } else {
-        alert("Transaction added to pending queue!");
-        handleDiscardDraft(draftId);
-        fetchExpenses();
-      }
-    } catch (err) {
-      alert("Failed connection. Draft preserved.");
+    if (error) {
+      showToast('Failed to save: ' + error.message, 'error');
+    } else {
+      showToast('Added to pending queue', 'success');
+      handleDiscardDraft(draftId);
+      fetchExpenses();
     }
   };
 
   const handleRetryAIDraft = async (draftId: string, rawText: string, spender: 'Mohit' | 'Ankita') => {
     setIsParsing(true);
     try {
-      const response = await fetch('https://okroglemueonxiuftkut.supabase.co/functions/v1/process-sms', {
+      const response = await fetch(`${SUPABASE_FUNCTIONS_URL}/process-sms`, {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY}`,
-          'apikey': process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || ''
+          Authorization: `Bearer ${process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY}`,
+          apikey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '',
         },
-        body: JSON.stringify({ 
-          smsBody: rawText, 
-          userId: spender.toLowerCase() 
-        })
+        body: JSON.stringify({ smsBody: rawText, userId: spender.toLowerCase() }),
       });
-      
+
       if (response.ok) {
-        alert('Retry successful! AI parsed and added to pending.');
+        showToast('AI parsed and added to pending', 'success');
         handleDiscardDraft(draftId);
         fetchExpenses();
       } else {
-        const errorData = await response.json().catch(() => ({}));
-        alert('AI parse failed again: ' + (errorData.error || 'Check your OpenAI API key settings.'));
+        showToast('AI parse failed again. Try Manual entry.', 'error');
       }
-    } catch (err) {
-      alert('Network error. Unable to connect to parser.');
+    } catch {
+      showToast('Network error. Unable to reach parser.', 'error');
     } finally {
       setIsParsing(false);
     }
@@ -440,110 +498,85 @@ export default function InboxScreen() {
 
   const parseSMSRegex = (text: string) => {
     const amountRegex = /(?:Rs\.?|INR|Amt:?)\s*([\d,]+(?:\.\d{2})?)/i;
-    const merchantRegex = /(?:spent\s+at|spent\s+on|paid\s+to|transfer\s+to|vpa\s+to|to)\s+([A-Za-z0-9\s*#&-]+?)(?=\s+on|\s+at|\s+using|\s+via|\s+date|\s+ref|\s+txn|\.|$)/i;
-
+    const merchantRegex =
+      /(?:spent\s+at|spent\s+on|paid\s+to|transfer\s+to|vpa\s+to|to)\s+([A-Za-z0-9\s*#&-]+?)(?=\s+on|\s+at|\s+using|\s+via|\s+date|\s+ref|\s+txn|\.|$)/i;
     const amtMatch = text.match(amountRegex);
     const merchantMatch = text.match(merchantRegex);
+    return {
+      amount: amtMatch ? Number(amtMatch[1].replace(/,/g, '')) : 0,
+      merchant: merchantMatch ? merchantMatch[1].trim() : 'Unknown Merchant',
+    };
+  };
 
-    let amount = 0;
-    if (amtMatch) {
-      amount = Number(amtMatch[1].replace(/,/g, ''));
+  const tryRegexFallback = async (pastedText: string, spender: 'Mohit' | 'Ankita') => {
+    const backup = parseSMSRegex(pastedText);
+    if (backup.amount > 0) {
+      const learnedCat = (await lookupLocalMerchantCategory(backup.merchant)) || 'Misc';
+      const { error } = await insertExpenseResilient({
+        amount: backup.amount,
+        merchant: backup.merchant,
+        category: learnedCat,
+        status: 'pending',
+        user_id: spender.toLowerCase(),
+        raw_sms: pastedText,
+        comment: 'Parsed offline via backup regex',
+        entry_type: 'expense',
+      });
+      if (!error) {
+        showToast(`Backup parsed ${formatINR(backup.amount, false)} at ${backup.merchant}`, 'info');
+        setSmsText('');
+        setIsExpanded(false);
+        fetchExpenses();
+        return true;
+      }
     }
-    let merchant = 'Unknown Merchant';
-    if (merchantMatch) {
-      merchant = merchantMatch[1].trim();
-    }
-
-    return { amount, merchant };
+    return false;
   };
 
   const handleParseSMS = async () => {
     if (!smsText.trim()) {
-      alert('Please paste the SMS content first.');
+      showToast('Paste the SMS text first', 'error');
       return;
     }
-    
+
     setIsParsing(true);
     const pastedText = smsText.trim();
     const spender = smsSpender;
 
     try {
-      const response = await fetch('https://okroglemueonxiuftkut.supabase.co/functions/v1/process-sms', {
+      const response = await fetch(`${SUPABASE_FUNCTIONS_URL}/process-sms`, {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY}`,
-          'apikey': process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || ''
+          Authorization: `Bearer ${process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY}`,
+          apikey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '',
         },
-        body: JSON.stringify({ 
-          smsBody: pastedText, 
-          userId: spender.toLowerCase() 
-        })
+        body: JSON.stringify({ smsBody: pastedText, userId: spender.toLowerCase() }),
       });
-      
+
       if (response.ok) {
-        alert('SMS parsed and added to pending list!');
+        const resData = await response.json().catch(() => ({}));
+        if (resData?.skipped) {
+          showToast('Ignored non-expense SMS (OTP/promo)', 'info');
+        } else {
+          showToast('SMS parsed and added to Inbox', 'success');
+        }
         setSmsText('');
         setIsExpanded(false);
         fetchExpenses();
       } else {
-        const backupResult = parseSMSRegex(pastedText);
-        if (backupResult.amount > 0) {
-          try {
-            const { error: insertErr } = await supabase
-              .from('expenses')
-              .insert({
-                amount: backupResult.amount,
-                merchant: backupResult.merchant,
-                category: 'Misc',
-                status: 'pending',
-                user_id: spender.toLowerCase(),
-                raw_sms: pastedText,
-                comment: 'Parsed offline via backup regex'
-              });
-            if (!insertErr) {
-              alert(`AI service offline. Used backup parser: Extracted ₹${backupResult.amount.toFixed(2)} from "${backupResult.merchant}". Added to pending!`);
-              setSmsText('');
-              setIsExpanded(false);
-              fetchExpenses();
-              return;
-            }
-          } catch (dbErr) {}
+        const saved = await tryRegexFallback(pastedText, spender);
+        if (!saved) {
+          showToast('AI parse failed. Saved to Offline Drafts.', 'error');
+          saveToDrafts(pastedText, spender);
+          setSmsText('');
+          setIsExpanded(false);
         }
-
-        alert('AI Parsing failed. Added message to local Offline Drafts queue.');
-        saveToDrafts(pastedText, spender);
-        setSmsText('');
-        setIsExpanded(false);
       }
-    } catch (err) {
-      const backupResult = parseSMSRegex(pastedText);
-      let regexSaved = false;
-      if (backupResult.amount > 0) {
-        try {
-          const { error: insertErr } = await supabase
-            .from('expenses')
-            .insert({
-              amount: backupResult.amount,
-              merchant: backupResult.merchant,
-              category: 'Misc',
-              status: 'pending',
-              user_id: spender.toLowerCase(),
-              raw_sms: pastedText,
-              comment: 'Parsed offline via backup regex'
-            });
-          if (!insertErr) {
-            alert(`Offline. Used backup parser: Extracted ₹${backupResult.amount.toFixed(2)} from "${backupResult.merchant}". Added to pending!`);
-            setSmsText('');
-            setIsExpanded(false);
-            fetchExpenses();
-            regexSaved = true;
-          }
-        } catch (dbErr) {}
-      }
-
-      if (!regexSaved) {
-        alert('Network offline. Saved message to local Offline Drafts.');
+    } catch {
+      const saved = await tryRegexFallback(pastedText, spender);
+      if (!saved) {
+        showToast('Offline. Saved to Offline Drafts.', 'info');
         saveToDrafts(pastedText, spender);
         setSmsText('');
         setIsExpanded(false);
@@ -553,12 +586,8 @@ export default function InboxScreen() {
     }
   };
 
-  const renderItem = ({ item }: { item: PendingExpense }) => (
-    <ExpenseCard item={item} onApprove={handleApprove} onDiscard={handleDiscard} />
-  );
-
   const pickImage = async () => {
-    let result = await ImagePicker.launchCameraAsync({
+    const result = await ImagePicker.launchCameraAsync({
       mediaTypes: ['images'],
       allowsEditing: true,
       base64: true,
@@ -566,155 +595,198 @@ export default function InboxScreen() {
     });
 
     if (!result.canceled && result.assets && result.assets[0].base64) {
+      setIsScanning(true);
       try {
-        const response = await fetch('https://okroglemueonxiuftkut.supabase.co/functions/v1/process-receipt', {
+        const response = await fetch(`${SUPABASE_FUNCTIONS_URL}/process-receipt`, {
           method: 'POST',
-          headers: { 
+          headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY}`,
-            'apikey': process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || ''
+            Authorization: `Bearer ${process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY}`,
+            apikey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '',
           },
-          body: JSON.stringify({ 
-            base64Image: result.assets[0].base64, 
-            userId: filterMode === 'All' ? 'mohit' : filterMode.toLowerCase() 
-          })
+          body: JSON.stringify({
+            base64Image: result.assets[0].base64,
+            userId: filterMode === 'All' ? 'mohit' : filterMode.toLowerCase(),
+          }),
         });
-        
+
         if (response.ok) {
-          alert('Receipt scanned successfully!');
+          showToast('Receipt scanned and added to Inbox', 'success');
           fetchExpenses();
         } else {
-          alert('Failed to scan receipt. Make sure the edge function is deployed.');
+          showToast('Failed to scan receipt', 'error');
         }
-      } catch (err) {
-        alert('Error connecting to scanner.');
+      } catch {
+        showToast('Error connecting to receipt scanner', 'error');
+      } finally {
+        setIsScanning(false);
       }
     }
   };
 
-  const displayedExpenses = expenses.filter(e => filterMode === 'All' || e.user === filterMode);
+  const displayedExpenses = expenses.filter((e) => filterMode === 'All' || e.user === filterMode);
 
-  return (
-    <View style={styles.container}>
-      
-      <View style={styles.toggleContainer} lightColor="transparent" darkColor="transparent">
-        {(['All', 'Mohit', 'Ankita'] as const).map(mode => (
-          <TouchableOpacity 
-            key={mode} 
+  const ListHeader = (
+    <View style={styles.centeredContainer} lightColor="transparent" darkColor="transparent">
+      <Text style={styles.screenTitle}>Inbox & Quick Add</Text>
+
+      {/* Filter Segmented Control */}
+      <View
+        style={[styles.toggleContainer, { backgroundColor: isDark ? '#16171d' : '#ffffff' }]}
+      >
+        {(['All', 'Mohit', 'Ankita'] as const).map((mode) => (
+          <Pressable
+            key={mode}
             style={[styles.toggleBtn, filterMode === mode && styles.toggleBtnActive]}
             onPress={() => setFilterMode(mode)}
           >
-            <Text style={[styles.toggleText, filterMode === mode && styles.toggleTextActive]}>{mode}</Text>
-          </TouchableOpacity>
+            <Text style={[styles.toggleText, filterMode === mode && styles.toggleTextActive]}>
+              {mode}
+            </Text>
+          </Pressable>
         ))}
       </View>
 
       {/* Paste Missed SMS Collapsible Card */}
       <View style={styles.smsCard} lightColor="#ffffff" darkColor="#16171d">
-        <TouchableOpacity 
-          style={styles.smsHeader} 
-          onPress={() => setIsExpanded(!isExpanded)}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'transparent' }}>
-            <Text style={{ fontSize: 18 }}>📝</Text>
+        <Pressable style={styles.smsHeader} onPress={() => setIsExpanded(!isExpanded)}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }} lightColor="transparent" darkColor="transparent">
+            <View style={styles.smsIconBadge}>
+              <Ionicons name="chatbox-ellipses-outline" size={16} color="#0a84ff" />
+            </View>
             <Text style={styles.smsTitle}>Paste Missed Bank SMS</Text>
           </View>
-          <Text style={{ fontSize: 12, color: '#888', fontWeight: 'bold' }}>{isExpanded ? '▲' : '▼'}</Text>
-        </TouchableOpacity>
+          <Ionicons name={isExpanded ? 'chevron-up' : 'chevron-down'} size={16} color="#8e8e93" />
+        </Pressable>
 
         {isExpanded && (
           <View style={styles.smsBody} lightColor="transparent" darkColor="transparent">
             <TextInput
               style={[
-                styles.smsInput, 
-                { 
-                  color: Colors[colorScheme].text, 
-                  borderColor: colorScheme === 'dark' ? 'rgba(255,255,255,0.1)' : '#eee' 
-                }
+                styles.smsInput,
+                {
+                  color: Colors[colorScheme].text,
+                  borderColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)',
+                },
               ]}
               multiline
               numberOfLines={4}
               placeholder="Paste raw bank SMS text here..."
-              placeholderTextColor="#888"
+              placeholderTextColor="#8e8e93"
               value={smsText}
               onChangeText={setSmsText}
             />
 
             <View style={styles.spenderSelectRow} lightColor="transparent" darkColor="transparent">
               <Text style={styles.selectLabel}>Spent by:</Text>
-              <View style={styles.selectButtons} lightColor="transparent" darkColor="transparent">
-                {(['Mohit', 'Ankita'] as const).map(spender => (
-                  <TouchableOpacity
+              <View style={{ flexDirection: 'row', gap: 8 }} lightColor="transparent" darkColor="transparent">
+                {(['Mohit', 'Ankita'] as const).map((spender) => (
+                  <Pressable
                     key={spender}
                     onPress={() => setSmsSpender(spender)}
-                    style={[
-                      styles.selectBtn,
-                      smsSpender === spender && styles.selectBtnActive
-                    ]}
+                    style={[styles.selectBtn, smsSpender === spender && styles.selectBtnActive]}
                   >
-                    <Text style={[
-                      styles.selectBtnText,
-                      smsSpender === spender && styles.selectBtnTextActive
-                    ]}>
+                    <Text style={[styles.selectBtnText, smsSpender === spender && styles.selectBtnTextActive]}>
                       {spender}
                     </Text>
-                  </TouchableOpacity>
+                  </Pressable>
                 ))}
               </View>
             </View>
 
-            <TouchableOpacity 
-              style={styles.parseBtn} 
-              onPress={handleParseSMS}
-              disabled={isParsing}
-            >
+            <Pressable style={styles.parseBtn} onPress={handleParseSMS} disabled={isParsing}>
               {isParsing ? (
                 <ActivityIndicator size="small" color="#fff" />
               ) : (
                 <>
-                  <Text style={{ fontSize: 16 }}>✨</Text>
+                  <Ionicons name="sparkles" size={16} color="#fff" />
                   <Text style={styles.parseBtnText}>AI Parse SMS</Text>
                 </>
               )}
-            </TouchableOpacity>
+            </Pressable>
           </View>
         )}
       </View>
 
-      {/* Offline Drafts & Retries Queue */}
+      {/* Offline Drafts Queue */}
       {drafts.length > 0 && (
-        <ScrollView style={styles.draftsContainer} lightColor="transparent" darkColor="transparent">
-          <Text style={styles.draftsTitle}>⚠️ Offline Drafts & Failed Retries ({drafts.length})</Text>
+        <View style={{ marginBottom: 16 }} lightColor="transparent" darkColor="transparent">
+          <Text style={styles.draftsTitle}>Offline Drafts ({drafts.length})</Text>
           {drafts.map((draft) => (
-            <DraftRow 
-              key={draft.id} 
-              draft={draft} 
-              onRetry={handleRetryAIDraft} 
-              onDiscard={handleDiscardDraft} 
+            <DraftRow
+              key={draft.id}
+              draft={draft}
+              onRetry={handleRetryAIDraft}
+              onDiscard={handleDiscardDraft}
               onSaveManual={handleSaveDraftManually}
               colorScheme={colorScheme}
             />
           ))}
-        </ScrollView>
+        </View>
       )}
 
-      {displayedExpenses.length === 0 ? (
-        <View style={styles.emptyState} lightColor="transparent" darkColor="transparent">
-          <Text style={{ fontSize: 48 }}>📥</Text>
-          <Text style={styles.emptyStateText}>No pending expenses for {filterMode}!</Text>
+      {/* Pending Count + Bulk Approve Row */}
+      {displayedExpenses.length > 0 && (
+        <View style={styles.pendingHeaderRow} lightColor="transparent" darkColor="transparent">
+          <Text style={styles.pendingCountText}>{displayedExpenses.length} Pending</Text>
+          <Pressable
+            style={({ pressed }) => [styles.bulkApproveBtn, { opacity: pressed ? 0.8 : 1 }]}
+            onPress={handleBulkApprove}
+          >
+            <Ionicons name="checkmark-done" size={15} color="#34c759" />
+            <Text style={styles.bulkApproveText}>Approve All</Text>
+          </Pressable>
         </View>
-      ) : (
-        <FlatList
-          data={displayedExpenses}
-          keyExtractor={(item) => item.id}
-          renderItem={renderItem}
-          contentContainerStyle={styles.listContainer}
-        />
       )}
-      
-      <TouchableOpacity style={styles.fab} onPress={pickImage}>
-        <Text style={{ fontSize: 24 }}>📸</Text>
-      </TouchableOpacity>
+    </View>
+  );
+
+  return (
+    <View style={styles.container} lightColor="#f8f9fa" darkColor="#0c0d12">
+      <FlatList
+        data={displayedExpenses}
+        keyExtractor={(item) => item.id}
+        ListHeaderComponent={ListHeader}
+        renderItem={({ item }) => (
+          <View style={styles.centeredContainer} lightColor="transparent" darkColor="transparent">
+            <ExpenseCard item={item} onApprove={handleApprove} onDiscard={handleDiscard} />
+          </View>
+        )}
+        contentContainerStyle={styles.listContainer}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              fetchExpenses();
+            }}
+            tintColor="#0a84ff"
+          />
+        }
+        ListEmptyComponent={
+          <View style={[styles.centeredContainer, styles.emptyState]} lightColor="transparent" darkColor="transparent">
+            <View style={styles.emptyIconCircle}>
+              <Ionicons name="checkmark-done-outline" size={32} color="#34c759" />
+            </View>
+            <Text style={styles.emptyStateTitle}>All caught up!</Text>
+            <Text style={styles.emptyStateText}>
+              No pending expenses for {filterMode}. Scan a receipt or paste a bank SMS above.
+            </Text>
+          </View>
+        }
+      />
+
+      <Pressable
+        style={({ pressed }) => [styles.fab, { transform: [{ scale: pressed ? 0.92 : 1 }] }]}
+        onPress={pickImage}
+        disabled={isScanning}
+      >
+        {isScanning ? (
+          <ActivityIndicator size="small" color="#fff" />
+        ) : (
+          <Ionicons name="camera-outline" size={24} color="#fff" />
+        )}
+      </Pressable>
     </View>
   );
 }
@@ -723,378 +795,375 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
+  listContainer: {
+    paddingHorizontal: 16,
+    paddingTop: Platform.OS === 'ios' ? 54 : 20,
+    paddingBottom: 110,
+  },
+  centeredContainer: {
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
+  },
+  screenTitle: {
+    fontSize: 24,
+    fontWeight: '800',
+    letterSpacing: -0.6,
+    marginBottom: 14,
+  },
   toggleContainer: {
     flexDirection: 'row',
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    gap: 8,
+    padding: 4,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(150,150,150,0.12)',
+    marginBottom: 14,
   },
   toggleBtn: {
     flex: 1,
-    paddingVertical: 10,
-    borderRadius: 8,
+    paddingVertical: 9,
+    borderRadius: 10,
     alignItems: 'center',
-    backgroundColor: 'rgba(150,150,150,0.1)',
   },
   toggleBtnActive: {
     backgroundColor: '#0a84ff',
   },
   toggleText: {
     fontWeight: '600',
-    color: '#888',
+    fontSize: 13,
+    color: '#8e8e93',
   },
   toggleTextActive: {
     color: '#fff',
+    fontWeight: '700',
   },
-  listContainer: {
-    padding: 16,
-    gap: 16,
+  smsCard: {
+    borderRadius: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(150,150,150,0.1)',
+  },
+  smsHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  smsIconBadge: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    backgroundColor: 'rgba(10, 132, 255, 0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  smsTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  smsBody: {
+    marginTop: 12,
+  },
+  smsInput: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    fontSize: 13,
+    minHeight: 80,
+    textAlignVertical: 'top',
+    marginBottom: 12,
+    backgroundColor: 'rgba(150,150,150,0.05)',
+  },
+  spenderSelectRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  selectLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#8e8e93',
+  },
+  selectBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: 'rgba(150,150,150,0.1)',
+  },
+  selectBtnActive: {
+    backgroundColor: 'rgba(10, 132, 255, 0.18)',
+  },
+  selectBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#8e8e93',
+  },
+  selectBtnTextActive: {
+    color: '#0a84ff',
+    fontWeight: '700',
+  },
+  parseBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#0a84ff',
+    paddingVertical: 11,
+    borderRadius: 12,
+  },
+  parseBtnText: {
+    color: '#fff',
+    fontWeight: '700',
+    fontSize: 14,
+  },
+  pendingHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+    paddingHorizontal: 2,
+  },
+  pendingCountText: {
+    fontSize: 17,
+    fontWeight: '800',
+  },
+  bulkApproveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(52, 199, 89, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(52, 199, 89, 0.35)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 12,
+  },
+  bulkApproveText: {
+    color: '#34c759',
+    fontSize: 12,
+    fontWeight: '700',
   },
   card: {
-    borderRadius: 24,
-    padding: 20,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.12,
-    shadowRadius: 16,
-    elevation: 8,
+    borderRadius: 22,
+    padding: 18,
+    marginBottom: 14,
     borderWidth: 1,
-    borderColor: 'rgba(150, 150, 150, 0.08)',
+    borderColor: 'rgba(150,150,150,0.1)',
   },
   cardHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 6,
-    backgroundColor: 'transparent',
+    marginBottom: 14,
+  },
+  merchantGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+    marginRight: 10,
+  },
+  catBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   merchant: {
-    fontSize: 18,
+    fontSize: 16,
     fontWeight: '700',
-    letterSpacing: -0.3,
-  },
-  amount: {
-    fontSize: 20,
-    fontWeight: '800',
-  },
-  cardBody: {
-    flexDirection: 'row',
-    justifyContent: 'flex-start',
-    marginBottom: 16,
-    backgroundColor: 'transparent',
   },
   date: {
-    fontSize: 13,
+    fontSize: 12,
     color: '#8e8e93',
-    backgroundColor: 'transparent',
-    fontWeight: '500',
+    marginTop: 2,
+  },
+  amount: {
+    fontSize: 18,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  splitRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 12,
+  },
+  splitPill: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: 'rgba(150,150,150,0.08)',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  splitPillActive: {
+    backgroundColor: 'rgba(10, 132, 255, 0.14)',
+    borderColor: '#0a84ff',
+  },
+  splitPillText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#8e8e93',
+  },
+  splitPillTextActive: {
+    color: '#0a84ff',
+    fontWeight: '700',
   },
   categoryScroll: {
-    marginBottom: 16,
-    flexDirection: 'row',
+    marginBottom: 12,
   },
   categoryPill: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 18,
-    backgroundColor: 'rgba(150,150,150,0.08)',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 14,
+    backgroundColor: 'rgba(150,150,150,0.1)',
     marginRight: 8,
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderColor: 'transparent',
   },
   categoryPillActive: {
-    backgroundColor: 'rgba(10, 132, 255, 0.1)',
+    backgroundColor: '#0a84ff',
     borderColor: '#0a84ff',
   },
   categoryPillText: {
-    color: '#8e8e93',
+    fontSize: 12,
     fontWeight: '600',
-    fontSize: 13,
+    color: '#8e8e93',
   },
   categoryPillTextActive: {
-    color: '#0a84ff',
+    color: '#fff',
+    fontWeight: '700',
+  },
+  commentInput: {
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+    marginBottom: 14,
+    backgroundColor: 'rgba(150,150,150,0.05)',
   },
   actions: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 12,
-    marginTop: 8,
+    gap: 10,
   },
   actionBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 12,
-    borderRadius: 14,
     gap: 6,
+    paddingVertical: 11,
+    borderRadius: 12,
   },
   discardBtn: {
-    backgroundColor: 'rgba(255, 59, 48, 0.12)',
+    backgroundColor: 'rgba(255, 69, 58, 0.12)',
   },
   approveBtn: {
-    backgroundColor: 'rgba(52, 199, 89, 0.12)',
+    backgroundColor: 'rgba(52, 199, 89, 0.14)',
   },
   actionText: {
-    fontWeight: '700',
-    fontSize: 15,
-  },
-  emptyState: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 14,
-    paddingVertical: 80,
-  },
-  emptyStateText: {
-    fontSize: 16,
-    color: '#8e8e93',
-    fontWeight: '600',
-  },
-  fab: {
-    position: 'absolute',
-    bottom: 24,
-    right: 24,
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: '#0a84ff',
-    justifyContent: 'center',
-    alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.25,
-    shadowRadius: 10,
-    elevation: 8,
-  },
-  smsCard: {
-    marginHorizontal: 16,
-    marginTop: 16,
-    borderRadius: 24,
-    padding: 20,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.08,
-    shadowRadius: 12,
-    elevation: 4,
-    borderWidth: 1,
-    borderColor: 'rgba(150,150,150,0.08)',
-  },
-  smsHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: 'transparent',
-  },
-  smsTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    letterSpacing: -0.2,
-  },
-  smsBody: {
-    marginTop: 16,
-    gap: 16,
-  },
-  smsInput: {
-    borderWidth: 1.5,
-    borderRadius: 14,
-    padding: 12,
-    fontSize: 13,
-    height: 100,
-    textAlignVertical: 'top',
-    backgroundColor: 'rgba(150,150,150,0.05)',
-    fontFamily: Platform.select({ ios: 'CourierNewPSMT', android: 'monospace', default: 'monospace' }),
-  },
-  spenderSelectRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  selectLabel: {
     fontSize: 14,
-    color: '#8e8e93',
-    fontWeight: '600',
-  },
-  selectButtons: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  selectBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 12,
-    backgroundColor: 'rgba(150,150,150,0.08)',
-    borderWidth: 1.5,
-    borderColor: 'transparent',
-  },
-  selectBtnActive: {
-    backgroundColor: 'rgba(10, 132, 255, 0.1)',
-    borderColor: '#0a84ff',
-  },
-  selectBtnText: {
-    fontSize: 13,
     fontWeight: '700',
-    color: '#8e8e93',
-  },
-  selectBtnTextActive: {
-    color: '#0a84ff',
-  },
-  parseBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 14,
-    borderRadius: 16,
-    backgroundColor: '#34c759',
-    gap: 8,
-    marginTop: 8,
-  },
-  parseBtnText: {
-    color: '#fff',
-    fontWeight: '700',
-    fontSize: 15,
-  },
-  commentInput: {
-    borderWidth: 1.5,
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    fontSize: 13,
-    marginTop: 12,
-    marginBottom: 4,
-    backgroundColor: 'rgba(150,150,150,0.05)',
-  },
-  draftsContainer: {
-    marginHorizontal: 16,
-    marginTop: 16,
-    maxHeight: 280,
-    backgroundColor: 'transparent',
   },
   draftsTitle: {
     fontSize: 14,
     fontWeight: '700',
-    color: '#ff9500',
+    color: '#ff9f0a',
     marginBottom: 8,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
   },
   draftCard: {
-    borderRadius: 20,
+    borderRadius: 16,
     padding: 14,
-    marginBottom: 12,
-    borderWidth: 1.5,
-    borderColor: 'rgba(255, 149, 0, 0.15)',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.08,
-    shadowRadius: 8,
-    elevation: 3,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 159, 10, 0.25)',
   },
   draftMeta: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#ff9500',
-    marginBottom: 6,
+    color: '#8e8e93',
+    marginBottom: 4,
   },
   draftRawText: {
     fontSize: 13,
-    lineHeight: 18,
     fontStyle: 'italic',
-    marginBottom: 12,
+    marginBottom: 10,
+  },
+  draftFormLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#8e8e93',
+    marginBottom: 4,
+  },
+  draftInput: {
+    borderWidth: 1,
+    borderColor: 'rgba(150,150,150,0.16)',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 13,
+    backgroundColor: 'rgba(150,150,150,0.05)',
   },
   draftActions: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     gap: 8,
-    backgroundColor: 'transparent',
   },
   draftBtn: {
     flex: 1,
     paddingVertical: 8,
     borderRadius: 10,
     alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
   },
-  draftDiscardBtn: {
-    backgroundColor: 'rgba(255, 59, 48, 0.08)',
-    borderColor: 'transparent',
+  draftCancelBtn: {
+    backgroundColor: 'rgba(150,150,150,0.12)',
   },
   draftManualBtn: {
-    backgroundColor: 'rgba(10, 132, 255, 0.08)',
-    borderColor: 'transparent',
+    backgroundColor: 'rgba(10, 132, 255, 0.14)',
   },
-  draftRetryBtn: {
-    backgroundColor: 'rgba(52, 199, 89, 0.08)',
-    borderColor: 'transparent',
+  emptyState: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 54,
+    gap: 10,
   },
-  draftBtnTextRed: {
-    color: '#ff3b30',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  draftBtnTextBlue: {
-    color: '#0a84ff',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  draftBtnTextGreen: {
-    color: '#34c759',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  draftEditForm: {
-    marginTop: 6,
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(150, 150, 150, 0.08)',
-    backgroundColor: 'transparent',
-  },
-  draftFormLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#8e8e93',
-    marginBottom: 4,
-  },
-  draftInput: {
-    backgroundColor: 'rgba(150, 150, 150, 0.05)',
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    fontSize: 13,
-    fontWeight: '600',
-    borderWidth: 1,
-    borderColor: 'rgba(150, 150, 150, 0.08)',
-  },
-  draftCatPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: 'rgba(150, 150, 150, 0.06)',
-    marginRight: 6,
-  },
-  draftCatPillActive: {
-    backgroundColor: 'rgba(10, 132, 255, 0.1)',
-  },
-  draftCatText: {
-    color: '#8e8e93',
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  draftCatTextActive: {
-    color: '#0a84ff',
-  },
-  draftActionBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 10,
+  emptyIconCircle: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: 'rgba(52, 199, 89, 0.12)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  draftCancelBtn: {
-    backgroundColor: 'rgba(150, 150, 150, 0.08)',
+  emptyStateTitle: {
+    fontSize: 17,
+    fontWeight: '700',
   },
-  draftSaveBtn: {
-    backgroundColor: 'rgba(52, 199, 89, 0.12)',
+  emptyStateText: {
+    fontSize: 13,
+    color: '#8e8e93',
+    textAlign: 'center',
+    maxWidth: 280,
+    lineHeight: 19,
+  },
+  fab: {
+    position: 'absolute',
+    right: 20,
+    bottom: 20,
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: '#0a84ff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#0a84ff',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.4,
+    shadowRadius: 12,
+    elevation: 10,
   },
 });

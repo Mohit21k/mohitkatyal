@@ -1,13 +1,23 @@
 import React, { useState, useEffect } from 'react';
-import { StyleSheet, TextInput, Pressable, ScrollView, ActivityIndicator, Modal } from 'react-native';
+import {
+  StyleSheet,
+  TextInput,
+  Pressable,
+  ScrollView,
+  ActivityIndicator,
+  Modal,
+  Platform,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
+
 import { Text, View } from '@/components/Themed';
 import { supabase } from '@/lib/supabase';
 import { useColorScheme } from '@/components/useColorScheme';
+import { useToast } from '@/components/Toast';
 import Colors from '@/constants/Colors';
-import { checkAndLogRecurringExpenses } from '@/lib/recurring';
-import { useRouter } from 'expo-router';
-
-const CATEGORIES = ['Groceries', 'Dining', 'Bills', 'Transport', 'Shopping', 'Leisure', 'Medical', 'Recurring Expense', 'Misc'];
+import { checkAndLogRecurringExpenses, getEffectiveBillingDay } from '@/lib/recurring';
+import { CATEGORIES, getCategoryMeta, formatINR, isSettlementRow } from '@/constants/categories';
 
 type BudgetRow = {
   category: string;
@@ -23,26 +33,29 @@ type RecurringItem = {
   user_id: 'mohit' | 'ankita';
   billing_day: number;
   status: 'active' | 'paused';
+  last_logged_month?: string | null;
 };
 
 export default function BudgetsScreen() {
   const router = useRouter();
+  const { showToast, confirm } = useToast();
+  const colorScheme = useColorScheme() ?? 'dark';
+  const isDark = colorScheme === 'dark';
+
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'budgets' | 'recurring'>('budgets');
-  
-  // Budget states
+
   const [budgetRows, setBudgetRows] = useState<Record<string, BudgetRow>>({});
-  
-  // Recurring states
   const [recurringList, setRecurringList] = useState<RecurringItem[]>([]);
+
+  // Add/Edit Recurring Modal State
   const [recModalVisible, setRecModalVisible] = useState(false);
+  const [editingRecId, setEditingRecId] = useState<string | null>(null);
   const [recAmount, setRecAmount] = useState('');
   const [recMerchant, setRecMerchant] = useState('');
   const [recSpender, setRecSpender] = useState<'Mohit' | 'Ankita'>('Mohit');
   const [recBillingDay, setRecBillingDay] = useState('');
-  const [recCategory, setRecCategory] = useState('Misc');
-
-  const colorScheme = useColorScheme() ?? 'dark';
+  const [recCategory, setRecCategory] = useState('Recurring Expense');
 
   useEffect(() => {
     fetchData();
@@ -51,48 +64,43 @@ export default function BudgetsScreen() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      await fetchBudgetsAndExpenses();
-      await fetchRecurringExpenses();
-    } catch (err) {
-      console.warn("Failed fetching data", err);
+      await Promise.all([fetchBudgetsAndExpenses(), fetchRecurringExpenses()]);
     } finally {
       setLoading(false);
     }
   };
 
   const fetchBudgetsAndExpenses = async () => {
-    // 1. Fetch budgets
     const { data: budgetData } = await supabase.from('budgets').select('*');
     const bMap: Record<string, number> = {};
     if (budgetData) {
-      budgetData.forEach(d => {
+      budgetData.forEach((d) => {
         bMap[d.category] = Number(d.limit_amount);
       });
     }
 
-    // 2. Fetch current month expenses to calculate spent limits
     const now = new Date();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
     const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999).toISOString();
 
     const { data: expenseData } = await supabase
       .from('expenses')
-      .select('amount, category')
+      .select('amount, category, merchant, entry_type')
       .eq('status', 'approved')
       .gte('created_at', startOfMonth)
       .lte('created_at', endOfMonth);
 
     const spentMap: Record<string, number> = {};
     if (expenseData) {
-      expenseData.forEach(e => {
-        const cat = e.category || 'Uncategorized';
+      expenseData.forEach((e) => {
+        if (isSettlementRow(e)) return;
+        const cat = e.category || 'Misc';
         spentMap[cat] = (spentMap[cat] || 0) + Number(e.amount);
       });
     }
 
-    // 3. Assemble rows
     const rows: Record<string, BudgetRow> = {};
-    CATEGORIES.forEach(cat => {
+    CATEGORIES.forEach((cat) => {
       rows[cat] = {
         category: cat,
         limit: bMap[cat] ? String(bMap[cat]) : '',
@@ -107,432 +115,493 @@ export default function BudgetsScreen() {
       .from('recurring_expenses')
       .select('*')
       .order('billing_day', { ascending: true });
-    if (data) {
-      setRecurringList(data as RecurringItem[]);
-    }
+    if (data) setRecurringList(data as RecurringItem[]);
   };
 
   const handleSaveBudget = async (category: string, amount: string) => {
     const num = Number(amount);
     if (isNaN(num) || num < 0) {
-      alert("Please enter a valid amount.");
+      showToast('Enter a valid budget amount', 'error');
       return;
     }
-    
-    try {
-      const { error } = await supabase
-        .from('budgets')
-        .upsert({ category: category, limit_amount: num }, { onConflict: 'category' });
-        
-      if (!error) {
-        alert(`Saved limit of ₹${num.toFixed(2)} for ${category}!`);
-        await fetchBudgetsAndExpenses();
-      } else {
-        alert("Error saving: " + error.message);
-      }
-    } catch (err) {
-      alert("Error saving budget.");
+
+    const { error } = await supabase
+      .from('budgets')
+      .upsert({ category, limit_amount: num }, { onConflict: 'category' });
+
+    if (!error) {
+      showToast(`Budget for ${category} set to ${formatINR(num, false)}`, 'success');
+      await fetchBudgetsAndExpenses();
+    } else {
+      showToast('Error saving budget: ' + error.message, 'error');
     }
   };
 
-  const handleAddRecurring = async () => {
+  const openNewRecurringModal = () => {
+    setEditingRecId(null);
+    setRecMerchant('');
+    setRecAmount('');
+    setRecBillingDay('');
+    setRecSpender('Mohit');
+    setRecCategory('Recurring Expense');
+    setRecModalVisible(true);
+  };
+
+  const openEditRecurringModal = (item: RecurringItem) => {
+    setEditingRecId(item.id);
+    setRecMerchant(item.merchant);
+    setRecAmount(String(item.amount));
+    setRecBillingDay(String(item.billing_day));
+    setRecSpender(item.user_id === 'mohit' ? 'Mohit' : 'Ankita');
+    setRecCategory(item.category || 'Recurring Expense');
+    setRecModalVisible(true);
+  };
+
+  const handleSaveRecurring = async () => {
     const amt = Number(recAmount);
     const day = Number(recBillingDay);
     if (isNaN(amt) || amt <= 0) {
-      alert("Please enter a valid amount.");
+      showToast('Enter a valid amount', 'error');
       return;
     }
     if (isNaN(day) || day < 1 || day > 31) {
-      alert("Please enter a day of month between 1 and 31.");
+      showToast('Billing day must be between 1 and 31', 'error');
       return;
     }
     if (!recMerchant.trim()) {
-      alert("Please enter a merchant or bill name.");
+      showToast('Enter a bill or EMI name', 'error');
       return;
     }
 
-    try {
-      const { error } = await supabase
-        .from('recurring_expenses')
-        .insert({
-          amount: amt,
-          merchant: recMerchant.trim(),
-          category: recCategory,
-          user_id: recSpender.toLowerCase(),
-          billing_day: day,
-          status: 'active'
-        });
+    const payload = {
+      amount: amt,
+      merchant: recMerchant.trim(),
+      category: recCategory,
+      user_id: recSpender.toLowerCase(),
+      billing_day: day,
+    };
 
-      if (!error) {
-        alert("Recurring expense scheduled successfully!");
-        setRecModalVisible(false);
-        setRecAmount('');
-        setRecMerchant('');
-        setRecBillingDay('');
-        setRecCategory('Misc');
-        await fetchRecurringExpenses();
-        await checkAndLogRecurringExpenses();
-      } else {
-        alert("Error scheduling subscription: " + error.message);
-      }
-    } catch (err) {
-      alert("Network error scheduling subscription.");
+    const { error } = editingRecId
+      ? await supabase.from('recurring_expenses').update(payload).eq('id', editingRecId)
+      : await supabase.from('recurring_expenses').insert({ ...payload, status: 'active' });
+
+    if (!error) {
+      showToast(editingRecId ? 'Recurring bill updated' : 'Recurring bill scheduled', 'success');
+      setRecModalVisible(false);
+      await fetchRecurringExpenses();
+      await checkAndLogRecurringExpenses();
+    } else {
+      showToast('Error saving bill: ' + error.message, 'error');
     }
   };
 
-  const handleDeleteRecurring = async (id: string) => {
-    try {
-      const { error } = await supabase
-        .from('recurring_expenses')
-        .delete()
-        .eq('id', id);
-      if (!error) {
-        await fetchRecurringExpenses();
-      }
-    } catch (e) {}
+  const handleDeleteRecurring = (item: RecurringItem) => {
+    confirm({
+      title: 'Delete Recurring Bill',
+      message: `Remove "${item.merchant}" (${formatINR(item.amount, false)}/mo)?`,
+      confirmLabel: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        const { error } = await supabase.from('recurring_expenses').delete().eq('id', item.id);
+        if (!error) {
+          showToast('Recurring bill removed', 'info');
+          await fetchRecurringExpenses();
+        } else {
+          showToast('Failed to delete bill', 'error');
+        }
+      },
+    });
   };
 
-  const handleToggleRecurringStatus = async (id: string, currentStatus: 'active' | 'paused') => {
-    const newStatus = currentStatus === 'active' ? 'paused' : 'active';
-    try {
-      const { error } = await supabase
-        .from('recurring_expenses')
-        .update({ status: newStatus })
-        .eq('id', id);
-      if (!error) {
-        await fetchRecurringExpenses();
-        if (newStatus === 'active') {
-          await checkAndLogRecurringExpenses();
-        }
-      }
-    } catch (e) {}
+  const handleToggleRecurringStatus = async (item: RecurringItem) => {
+    const newStatus = item.status === 'active' ? 'paused' : 'active';
+    const { error } = await supabase
+      .from('recurring_expenses')
+      .update({ status: newStatus })
+      .eq('id', item.id);
+    if (!error) {
+      showToast(newStatus === 'paused' ? `Paused ${item.merchant}` : `Resumed ${item.merchant}`, 'info');
+      await fetchRecurringExpenses();
+      if (newStatus === 'active') await checkAndLogRecurringExpenses();
+    }
   };
 
   if (loading) {
     return (
-      <View style={[styles.container, styles.center]} lightColor="#f8f9fa" darkColor="#0c0d12">
+      <View style={[styles.outerContainer, styles.center]} lightColor="#f8f9fa" darkColor="#0c0d12">
         <ActivityIndicator size="large" color="#0a84ff" />
       </View>
     );
   }
 
-  // Calculate total budgeted vs total spent
   const totalSpent = Object.values(budgetRows).reduce((sum, r) => sum + r.spent, 0);
   const totalBudgeted = Object.values(budgetRows).reduce((sum, r) => sum + (Number(r.limit) || 0), 0);
 
+  // Recurring summary stats
+  const activeRecurring = recurringList.filter((r) => r.status === 'active');
+  const totalFixedMonthly = activeRecurring.reduce((s, r) => s + Number(r.amount), 0);
+  const mohitFixed = activeRecurring
+    .filter((r) => r.user_id === 'mohit')
+    .reduce((s, r) => s + Number(r.amount), 0);
+  const ankitaFixed = activeRecurring
+    .filter((r) => r.user_id === 'ankita')
+    .reduce((s, r) => s + Number(r.amount), 0);
+  const mohitFixedPct = totalFixedMonthly > 0 ? (mohitFixed / totalFixedMonthly) * 100 : 50;
+  const ankitaFixedPct = totalFixedMonthly > 0 ? (ankitaFixed / totalFixedMonthly) * 100 : 50;
+
+  const now = new Date();
+  const currentMonthLabel = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const todayDate = now.getDate();
+
   return (
     <View style={styles.outerContainer} lightColor="#f8f9fa" darkColor="#0c0d12">
-      {/* Premium Back Navigation Header */}
-      <View style={styles.backHeader} lightColor="#ffffff" darkColor="#16171d">
-        <Pressable 
-          onPress={() => router.back()} 
-          style={({ pressed }) => [
-            styles.backBtn,
-            { transform: [{ scale: pressed ? 0.94 : 1 }] }
-          ]}
-        >
-          <Text style={styles.backArrow}>‹</Text>
-          <Text style={styles.backText}>Back</Text>
-        </Pressable>
-        <Text style={styles.headerTitle}>Set Budgets</Text>
-        <View style={{ width: 60 }} lightColor="transparent" darkColor="transparent" />
+      {/* Custom Top Header */}
+      <View style={styles.backHeader} lightColor="#ffffff" darkColor="#111218">
+        <View style={styles.headerInner} lightColor="transparent" darkColor="transparent">
+          <Pressable
+            onPress={() => router.back()}
+            style={({ pressed }) => [styles.backBtn, { opacity: pressed ? 0.6 : 1 }]}
+          >
+            <Ionicons name="chevron-back" size={20} color="#0a84ff" />
+            <Text style={styles.backText}>Back</Text>
+          </Pressable>
+          <Text style={styles.headerTitle}>Budgets & Bills</Text>
+          <Pressable
+            onPress={() => {
+              setActiveTab('recurring');
+              openNewRecurringModal();
+            }}
+            style={({ pressed }) => [styles.headerAddBtn, { opacity: pressed ? 0.6 : 1 }]}
+          >
+            <Ionicons name="add" size={18} color="#0a84ff" />
+            <Text style={styles.headerAddText}>Add</Text>
+          </Pressable>
+        </View>
       </View>
 
-      {/* Top Segment Controller */}
-      <View style={styles.segmentContainer} lightColor="#ffffff" darkColor="#16171d">
-        <Pressable 
-          style={({ pressed }) => [
-            styles.segmentBtn,
-            activeTab === 'budgets' && styles.segmentBtnActive,
-            { transform: [{ scale: pressed ? 0.96 : 1 }] }
-          ]}
-          onPress={() => setActiveTab('budgets')}
-        >
-          <Text style={[styles.segmentBtnText, activeTab === 'budgets' && styles.segmentBtnTextActive]}>
-            Category Budgets
-          </Text>
-        </Pressable>
-        <Pressable 
-          style={({ pressed }) => [
-            styles.segmentBtn,
-            activeTab === 'recurring' && styles.segmentBtnActive,
-            { transform: [{ scale: pressed ? 0.96 : 1 }] }
-          ]}
-          onPress={() => setActiveTab('recurring')}
-        >
-          <Text style={[styles.segmentBtnText, activeTab === 'recurring' && styles.segmentBtnTextActive]}>
-            Recurring Commitments
-          </Text>
-        </Pressable>
-      </View>
-
-      <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 40 }} lightColor="transparent" darkColor="transparent">
-        {activeTab === 'budgets' ? (
-          <>
-            {/* Top Summary Card */}
-            <View style={styles.summaryCard} lightColor="#ffffff" darkColor="#16171d">
-              <Text style={styles.summaryLabel}>Total Budget Progress</Text>
-              <Text style={styles.summaryValues}>
-                ₹{totalSpent.toFixed(2)} <Text style={{ fontSize: 15, color: '#8e8e93', fontWeight: '500' }}>spent of</Text> ₹{totalBudgeted.toFixed(2)}
+      <ScrollView style={styles.container} contentContainerStyle={styles.scrollContent}>
+        <View style={styles.centeredContainer} lightColor="transparent" darkColor="transparent">
+          {/* Segmented Controller */}
+          <View style={[styles.segmentContainer, { backgroundColor: isDark ? '#16171d' : '#ffffff' }]}>
+            <Pressable
+              style={[styles.segmentBtn, activeTab === 'budgets' && styles.segmentBtnActive]}
+              onPress={() => setActiveTab('budgets')}
+            >
+              <Text style={[styles.segmentBtnText, activeTab === 'budgets' && styles.segmentBtnTextActive]}>
+                Category Budgets
               </Text>
-              <View style={styles.progressBarBg} lightColor="#e0e0e0" darkColor="#2c2c2e">
-                <View 
-                  style={[
-                    styles.progressBarFill, 
-                    { 
-                      width: `${Math.min((totalSpent / (totalBudgeted || 1)) * 100, 100)}%`,
-                      backgroundColor: totalSpent > totalBudgeted ? '#ff453a' : '#34c759'
-                    }
-                  ]} 
-                />
+            </Pressable>
+            <Pressable
+              style={[styles.segmentBtn, activeTab === 'recurring' && styles.segmentBtnActive]}
+              onPress={() => setActiveTab('recurring')}
+            >
+              <Text style={[styles.segmentBtnText, activeTab === 'recurring' && styles.segmentBtnTextActive]}>
+                Recurring Bills ({activeRecurring.length})
+              </Text>
+            </Pressable>
+          </View>
+
+          {activeTab === 'budgets' ? (
+            <>
+              <View style={styles.summaryCard} lightColor="#ffffff" darkColor="#16171d">
+                <Text style={styles.summaryLabel}>TOTAL BUDGET PROGRESS</Text>
+                <Text style={styles.summaryValues}>
+                  {formatINR(totalSpent, false)}{' '}
+                  <Text style={{ fontSize: 14, color: '#8e8e93', fontWeight: '500' }}>of</Text>{' '}
+                  {formatINR(totalBudgeted, false)}
+                </Text>
+                <View style={styles.progressBarBg} lightColor="#e5e5ea" darkColor="#262730">
+                  <View
+                    style={[
+                      styles.progressBarFill,
+                      {
+                        width: `${Math.min((totalSpent / (totalBudgeted || 1)) * 100, 100)}%`,
+                        backgroundColor: totalSpent > totalBudgeted && totalBudgeted > 0 ? '#ff453a' : '#34c759',
+                      },
+                    ]}
+                  />
+                </View>
               </View>
-            </View>
 
-            <Text style={styles.subtitle}>
-              Set limits for each spending category. Exceeding the limits will highlight headers and display alerts on your main Dashboard.
-            </Text>
-            
-            {CATEGORIES.map(cat => {
-              const row = budgetRows[cat] || { category: cat, limit: '', spent: 0 };
-              const limitNum = Number(row.limit) || 0;
-              const pct = limitNum > 0 ? (row.spent / limitNum) * 100 : 0;
-              const isOver = limitNum > 0 && row.spent > limitNum;
+              {CATEGORIES.map((cat) => {
+                const row = budgetRows[cat] || { category: cat, limit: '', spent: 0 };
+                const limitNum = Number(row.limit) || 0;
+                const pct = limitNum > 0 ? (row.spent / limitNum) * 100 : 0;
+                const isOver = limitNum > 0 && row.spent > limitNum;
+                const meta = getCategoryMeta(cat);
 
-              return (
-                <View 
-                  key={cat} 
-                  style={[
-                    styles.budgetCard,
-                    isOver && styles.overBudgetGlow
-                  ]} 
-                  lightColor="#ffffff" 
-                  darkColor="#16171d"
-                >
-                  <View style={styles.rowHeader} lightColor="transparent" darkColor="transparent">
-                    <Text style={styles.categoryLabel}>{cat}</Text>
-                    <Text style={[styles.spentText, isOver && { color: '#ff453a', fontWeight: '700' }]}>
-                      Spent: ₹{row.spent.toFixed(2)}
-                    </Text>
-                  </View>
+                return (
+                  <View
+                    key={cat}
+                    style={[styles.budgetCard, isOver && styles.overBudgetGlow]}
+                    lightColor="#ffffff"
+                    darkColor="#16171d"
+                  >
+                    <View style={styles.rowHeader} lightColor="transparent" darkColor="transparent">
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }} lightColor="transparent" darkColor="transparent">
+                        <View style={[styles.catIconBadge, { backgroundColor: meta.bg }]}>
+                          <Ionicons name={meta.icon} size={17} color={meta.color} />
+                        </View>
+                        <Text style={styles.categoryLabel}>{cat}</Text>
+                      </View>
+                      <Text style={[styles.spentText, isOver && { color: '#ff453a', fontWeight: '700' }]}>
+                        Spent: {formatINR(row.spent, false)}
+                      </Text>
+                    </View>
 
-                  {/* Visual utilization bar */}
-                  {limitNum > 0 && (
-                    <View style={styles.utilizationBarContainer} lightColor="transparent" darkColor="transparent">
-                      <View style={styles.progressBarBg} lightColor="#e0e0e0" darkColor="#2c2c2e">
-                        <View 
-                          style={[
-                            styles.progressBarFill, 
-                            { 
-                              width: `${Math.min(pct, 100)}%`,
-                              backgroundColor: isOver ? '#ff453a' : '#0a84ff'
-                            }
-                          ]} 
+                    {limitNum > 0 && (
+                      <View style={{ marginBottom: 14, gap: 5 }} lightColor="transparent" darkColor="transparent">
+                        <View style={styles.progressBarBg} lightColor="#e5e5ea" darkColor="#262730">
+                          <View
+                            style={[
+                              styles.progressBarFill,
+                              {
+                                width: `${Math.min(pct, 100)}%`,
+                                backgroundColor: isOver ? '#ff453a' : meta.color,
+                              },
+                            ]}
+                          />
+                        </View>
+                        <Text style={[styles.pctLabel, { color: isOver ? '#ff453a' : '#8e8e93' }]}>
+                          {pct.toFixed(0)}% utilized
+                        </Text>
+                      </View>
+                    )}
+
+                    <View style={styles.inputRow} lightColor="transparent" darkColor="transparent">
+                      <View style={styles.inputGroup} lightColor="transparent" darkColor="transparent">
+                        <Text style={styles.currency}>₹</Text>
+                        <TextInput
+                          style={[styles.input, { color: Colors[colorScheme].text }]}
+                          value={row.limit}
+                          onChangeText={(text) =>
+                            setBudgetRows((prev) => ({
+                              ...prev,
+                              [cat]: { ...prev[cat], limit: text },
+                            }))
+                          }
+                          keyboardType="numeric"
+                          placeholder="No limit"
+                          placeholderTextColor="#8e8e93"
                         />
                       </View>
-                      <Text style={[styles.pctLabel, { color: isOver ? '#ff453a' : '#8e8e93' }]}>
-                        {pct.toFixed(0)}% utilized
-                      </Text>
+                      <Pressable
+                        style={({ pressed }) => [styles.saveBtn, { opacity: pressed ? 0.8 : 1 }]}
+                        onPress={() => handleSaveBudget(cat, row.limit)}
+                      >
+                        <Text style={styles.saveText}>Save</Text>
+                      </Pressable>
                     </View>
-                  )}
-
-                  <View style={styles.inputRow} lightColor="transparent" darkColor="transparent">
-                    <View style={styles.inputGroup} lightColor="transparent" darkColor="transparent">
-                      <Text style={styles.currency}>₹</Text>
-                      <TextInput
-                        style={[styles.input, { color: Colors[colorScheme].text }]}
-                        value={row.limit}
-                        onChangeText={(text) => setBudgetRows(prev => ({
-                          ...prev,
-                          [cat]: { ...prev[cat], limit: text }
-                        }))}
-                        keyboardType="numeric"
-                        placeholder="No limit"
-                        placeholderTextColor="#8e8e93"
-                      />
-                    </View>
-                    
-                    <Pressable 
-                      style={({ pressed }) => [
-                        styles.saveBtn,
-                        { transform: [{ scale: pressed ? 0.95 : 1 }] }
-                      ]}
-                      onPress={() => handleSaveBudget(cat, row.limit)}
-                    >
-                      <Text style={styles.saveText}>Save</Text>
-                    </Pressable>
                   </View>
-                </View>
-              );
-            })}
-          </>
-        ) : (
-          <>
-            {/* Recurring Commitments list */}
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }} lightColor="transparent" darkColor="transparent">
-              <Text style={styles.sectionTitleHeader}>Regular EMIs & Bills</Text>
-              <Pressable
-                style={({ pressed }) => [
-                  styles.addBtn,
-                  { transform: [{ scale: pressed ? 0.96 : 1 }] }
-                ]}
-                onPress={() => setRecModalVisible(true)}
-              >
-                <Text style={styles.addBtnText}>+ Add New</Text>
-              </Pressable>
-            </View>
-
-            {recurringList.length === 0 ? (
-              <View style={styles.emptyCard} lightColor="#ffffff" darkColor="#16171d">
-                <Text style={styles.emptyCardText}>No recurring expenses scheduled yet.</Text>
-                <Text style={{ fontSize: 13, color: '#8e8e93', marginTop: 8, textAlign: 'center' }}>
-                  Auto-log monthly EMIs, Rent, Wifi, or subscriptions on their billing day automatically.
+                );
+              })}
+            </>
+          ) : (
+            <>
+              {/* Fixed Monthly Commitments Summary Card */}
+              <View style={styles.summaryCard} lightColor="#ffffff" darkColor="#16171d">
+                <Text style={styles.summaryLabel}>FIXED MONTHLY COMMITMENTS</Text>
+                <Text style={styles.summaryValues}>
+                  {formatINR(totalFixedMonthly)}{' '}
+                  <Text style={{ fontSize: 14, color: '#8e8e93', fontWeight: '500' }}>/ mo</Text>
                 </Text>
-              </View>
-            ) : (
-              recurringList.map((item) => (
-                <View key={item.id} style={styles.recurringCard} lightColor="#ffffff" darkColor="#16171d">
-                  <View style={styles.recHeader} lightColor="transparent" darkColor="transparent">
-                    <View lightColor="transparent" darkColor="transparent">
-                      <Text style={styles.recMerchant}>{item.merchant}</Text>
-                      <Text style={styles.recSubtext}>
-                        Day: {item.billing_day}th • paid by {item.user_id === 'mohit' ? 'Mohit' : 'Ankita'} ({item.category})
-                      </Text>
-                    </View>
-                    <Text style={[styles.recAmountText, item.status === 'paused' && { opacity: 0.5 }]}>
-                      ₹{item.amount.toFixed(2)}
-                    </Text>
-                  </View>
-
-                  <View style={styles.recActions} lightColor="transparent" darkColor="transparent">
-                    <Pressable
-                      style={({ pressed }) => [
-                        styles.recActionBtn,
-                        item.status === 'active' ? styles.pauseBtn : styles.resumeBtn,
-                        { transform: [{ scale: pressed ? 0.96 : 1 }] }
-                      ]}
-                      onPress={() => handleToggleRecurringStatus(item.id, item.status)}
-                    >
-                      <Text style={[styles.recActionBtnText, item.status === 'active' ? { color: '#ff9500' } : { color: '#34c759' }]}>
-                        {item.status === 'active' ? '⏸ Pause' : '▶ Resume'}
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      style={({ pressed }) => [
-                        styles.recActionBtn,
-                        styles.deleteBtn,
-                        { transform: [{ scale: pressed ? 0.96 : 1 }] }
-                      ]}
-                      onPress={() => handleDeleteRecurring(item.id)}
-                    >
-                      <Text style={styles.deleteBtnText}>✕ Delete</Text>
-                    </Pressable>
-                  </View>
+                <Text style={styles.fixedSubtext}>
+                  <Text style={{ color: '#ff9f0a', fontWeight: '700' }}>Mohit: {formatINR(mohitFixed, false)}</Text>
+                  {'  •  '}
+                  <Text style={{ color: '#0a84ff', fontWeight: '700' }}>Ankita: {formatINR(ankitaFixed, false)}</Text>
+                  {'  •  '}
+                  {activeRecurring.length} Active
+                </Text>
+                <View style={styles.splitBarBg} lightColor="#e5e5ea" darkColor="#262730">
+                  <View style={{ width: `${mohitFixedPct}%`, height: '100%', backgroundColor: '#ff9f0a' }} />
+                  <View style={{ width: `${ankitaFixedPct}%`, height: '100%', backgroundColor: '#0a84ff' }} />
                 </View>
-              ))
-            )}
-          </>
-        )}
+              </View>
+
+              {recurringList.length === 0 ? (
+                <View style={styles.emptyCard} lightColor="#ffffff" darkColor="#16171d">
+                  <Ionicons name="repeat-outline" size={34} color="#8e8e93" />
+                  <Text style={styles.emptyCardText}>No recurring bills scheduled yet</Text>
+                  <Text style={{ fontSize: 13, color: '#8e8e93', textAlign: 'center', marginBottom: 14 }}>
+                    Auto-log monthly EMIs, Rent, Fiber, or subscriptions on their billing day.
+                  </Text>
+                  <Pressable style={styles.saveBtn} onPress={openNewRecurringModal}>
+                    <Text style={styles.saveText}>+ Schedule First Bill</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                recurringList.map((item) => {
+                  const meta = getCategoryMeta(item.category);
+                  const isLoggedThisMonth = item.last_logged_month === currentMonthLabel;
+                  const effectiveDay = getEffectiveBillingDay(item.billing_day, now.getFullYear(), now.getMonth());
+                  const daysUntil = effectiveDay - todayDate;
+
+                  return (
+                    <View key={item.id} style={styles.recurringCard} lightColor="#ffffff" darkColor="#16171d">
+                      <View style={styles.recHeader} lightColor="transparent" darkColor="transparent">
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11, flex: 1 }} lightColor="transparent" darkColor="transparent">
+                          <View style={[styles.catIconBadge, { backgroundColor: meta.bg }]}>
+                            <Ionicons name={meta.icon} size={18} color={meta.color} />
+                          </View>
+                          <View style={{ flex: 1 }} lightColor="transparent" darkColor="transparent">
+                            <Text style={styles.recMerchant}>{item.merchant}</Text>
+                            <Text style={styles.recSubtext}>
+                              {item.billing_day}th of month • {item.user_id === 'mohit' ? 'Mohit' : 'Ankita'} • {item.category}
+                            </Text>
+                          </View>
+                        </View>
+
+                        <View style={{ alignItems: 'flex-end', gap: 4 }} lightColor="transparent" darkColor="transparent">
+                          <Text style={[styles.recAmountText, item.status === 'paused' && { opacity: 0.45 }]}>
+                            {formatINR(item.amount, false)}
+                          </Text>
+                          {item.status === 'paused' ? (
+                            <View style={[styles.statusPill, { backgroundColor: 'rgba(142,142,147,0.16)' }]}>
+                              <Text style={[styles.statusPillText, { color: '#8e8e93' }]}>Paused</Text>
+                            </View>
+                          ) : isLoggedThisMonth ? (
+                            <View style={[styles.statusPill, { backgroundColor: 'rgba(52,199,89,0.14)' }]}>
+                              <Text style={[styles.statusPillText, { color: '#34c759' }]}>Logged</Text>
+                            </View>
+                          ) : (
+                            <View style={[styles.statusPill, { backgroundColor: 'rgba(255,159,10,0.14)' }]}>
+                              <Text style={[styles.statusPillText, { color: '#ff9f0a' }]}>
+                                {daysUntil > 0 ? `Due in ${daysUntil}d` : 'Due today'}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                      </View>
+
+                      <View style={styles.recActions} lightColor="transparent" darkColor="transparent">
+                        <Pressable
+                          style={[styles.recActionBtn, styles.editBtn]}
+                          onPress={() => openEditRecurringModal(item)}
+                        >
+                          <Ionicons name="pencil-outline" size={14} color="#0a84ff" />
+                          <Text style={[styles.recActionBtnText, { color: '#0a84ff' }]}>Edit</Text>
+                        </Pressable>
+                        <Pressable
+                          style={[
+                            styles.recActionBtn,
+                            item.status === 'active' ? styles.pauseBtn : styles.resumeBtn,
+                          ]}
+                          onPress={() => handleToggleRecurringStatus(item)}
+                        >
+                          <Ionicons
+                            name={item.status === 'active' ? 'pause-outline' : 'play-outline'}
+                            size={14}
+                            color={item.status === 'active' ? '#ff9f0a' : '#34c759'}
+                          />
+                          <Text
+                            style={[
+                              styles.recActionBtnText,
+                              { color: item.status === 'active' ? '#ff9f0a' : '#34c759' },
+                            ]}
+                          >
+                            {item.status === 'active' ? 'Pause' : 'Resume'}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          style={[styles.recActionBtn, styles.deleteBtn]}
+                          onPress={() => handleDeleteRecurring(item)}
+                        >
+                          <Ionicons name="trash-outline" size={14} color="#ff453a" />
+                        </Pressable>
+                      </View>
+                    </View>
+                  );
+                })
+              )}
+            </>
+          )}
+        </View>
       </ScrollView>
 
-      {/* Add Recurring Modal */}
+      {/* Add / Edit Recurring Modal */}
       <Modal
         visible={recModalVisible}
         transparent
         animationType="slide"
         onRequestClose={() => setRecModalVisible(false)}
       >
-        <View style={styles.modalOverlay} lightColor="rgba(0,0,0,0.5)" darkColor="rgba(0,0,0,0.7)">
+        <View style={styles.modalOverlay} lightColor="rgba(0,0,0,0.5)" darkColor="rgba(0,0,0,0.75)">
           <View style={styles.modalContent} lightColor="#ffffff" darkColor="#16171d">
             <View style={styles.modalHeader} lightColor="transparent" darkColor="transparent">
-              <Text style={styles.modalTitle}>Schedule Recurring Bill</Text>
-              <Pressable 
-                onPress={() => setRecModalVisible(false)} 
-                style={({ pressed }) => [{ padding: 4, transform: [{ scale: pressed ? 0.9 : 1 }] }]}
-              >
-                <Text style={{ fontSize: 20, color: '#8e8e93', fontWeight: 'bold' }}>✕</Text>
+              <Text style={styles.modalTitle}>
+                {editingRecId ? 'Edit Recurring Bill' : 'Schedule Recurring Bill'}
+              </Text>
+              <Pressable onPress={() => setRecModalVisible(false)} style={{ padding: 4 }}>
+                <Ionicons name="close" size={22} color="#8e8e93" />
               </Pressable>
             </View>
 
-            {/* Merchant */}
-            <Text style={styles.formLabel}>Bill / EMI Name:</Text>
+            <Text style={styles.formLabel}>Bill / EMI Name</Text>
             <TextInput
               style={[styles.modalInput, { color: Colors[colorScheme].text }]}
-              placeholder="e.g. Home Rent, Car EMI, Netflix"
+              placeholder="e.g. Home Rent, Car EMI, Airtel Fiber"
               placeholderTextColor="#8e8e93"
               value={recMerchant}
-              onChangeText={recMerchant => setRecMerchant(recMerchant)}
+              onChangeText={setRecMerchant}
             />
 
-            {/* Amount & Due Date */}
-            <View style={{ flexDirection: 'row', gap: 12, marginBottom: 16 }} lightColor="transparent" darkColor="transparent">
+            <View style={{ flexDirection: 'row', gap: 12 }} lightColor="transparent" darkColor="transparent">
               <View style={{ flex: 1 }} lightColor="transparent" darkColor="transparent">
-                <Text style={styles.formLabel}>Amount (₹):</Text>
+                <Text style={styles.formLabel}>Amount (₹)</Text>
                 <TextInput
                   style={[styles.modalInput, { color: Colors[colorScheme].text }]}
                   placeholder="0.00"
                   placeholderTextColor="#8e8e93"
                   keyboardType="numeric"
                   value={recAmount}
-                  onChangeText={recAmount => setRecAmount(recAmount)}
+                  onChangeText={setRecAmount}
                 />
               </View>
               <View style={{ flex: 1 }} lightColor="transparent" darkColor="transparent">
-                <Text style={styles.formLabel}>Billing Day (1-31):</Text>
+                <Text style={styles.formLabel}>Billing Day (1-31)</Text>
                 <TextInput
                   style={[styles.modalInput, { color: Colors[colorScheme].text }]}
                   placeholder="e.g. 5"
                   placeholderTextColor="#8e8e93"
                   keyboardType="numeric"
                   value={recBillingDay}
-                  onChangeText={recBillingDay => setRecBillingDay(recBillingDay)}
+                  onChangeText={setRecBillingDay}
                 />
               </View>
             </View>
 
-            {/* Spender */}
-            <Text style={styles.formLabel}>Expected Spender:</Text>
-            <View style={{ flexDirection: 'row', gap: 10, marginBottom: 16 }} lightColor="transparent" darkColor="transparent">
-              {(['Mohit', 'Ankita'] as const).map(user => (
+            <Text style={styles.formLabel}>Expected Spender</Text>
+            <View style={{ flexDirection: 'row', gap: 10, marginBottom: 14 }} lightColor="transparent" darkColor="transparent">
+              {(['Mohit', 'Ankita'] as const).map((user) => (
                 <Pressable
                   key={user}
-                  style={({ pressed }) => [
-                    styles.userBtn,
-                    recSpender === user && styles.userBtnActive,
-                    { transform: [{ scale: pressed ? 0.95 : 1 }] }
-                  ]}
+                  style={[styles.userBtn, recSpender === user && styles.userBtnActive]}
                   onPress={() => setRecSpender(user)}
                 >
-                  <Text style={[styles.userBtnText, recSpender === user && styles.userBtnTextActive]}>{user}</Text>
+                  <Text style={[styles.userBtnText, recSpender === user && styles.userBtnTextActive]}>
+                    {user}
+                  </Text>
                 </Pressable>
               ))}
             </View>
 
-            {/* Category selection horizontal scroll */}
-            <Text style={styles.formLabel}>Category:</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexDirection: 'row', gap: 6, marginVertical: 6, maxHeight: 40 }}>
-              {CATEGORIES.map(cat => (
+            <Text style={styles.formLabel}>Category</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 18 }}>
+              {CATEGORIES.map((cat) => (
                 <Pressable
                   key={cat}
                   onPress={() => setRecCategory(cat)}
-                  style={({ pressed }) => [
-                    styles.catPill,
-                    recCategory === cat && styles.catPillActive,
-                    { transform: [{ scale: pressed ? 0.94 : 1 }] }
-                  ]}
+                  style={[styles.catPill, recCategory === cat && styles.catPillActive]}
                 >
                   <Text style={[styles.catText, recCategory === cat && styles.catTextActive]}>{cat}</Text>
                 </Pressable>
               ))}
             </ScrollView>
 
-            <Pressable
-              style={({ pressed }) => [
-                styles.modalSaveBtn,
-                { transform: [{ scale: pressed ? 0.96 : 1 }] }
-              ]}
-              onPress={handleAddRecurring}
-            >
-              <Text style={styles.modalSaveBtnText}>✓ Schedule Bill</Text>
+            <Pressable style={styles.modalSaveBtn} onPress={handleSaveRecurring}>
+              <Text style={styles.modalSaveBtnText}>
+                {editingRecId ? 'Save Changes' : 'Schedule Bill'}
+              </Text>
             </Pressable>
           </View>
         </View>
@@ -542,34 +611,76 @@ export default function BudgetsScreen() {
 }
 
 const styles = StyleSheet.create({
-  outerContainer: {
-    flex: 1,
+  outerContainer: { flex: 1 },
+  center: { justifyContent: 'center', alignItems: 'center' },
+  backHeader: {
+    paddingTop: Platform.OS === 'ios' ? 52 : 16,
+    paddingBottom: 14,
+    paddingHorizontal: 16,
+    borderBottomWidth: 1,
+    borderColor: 'rgba(150,150,150,0.1)',
   },
-  container: { 
-    flex: 1, 
-    padding: 16,
-  },
-  center: {
-    justifyContent: 'center',
+  headerInner: {
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  backBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    width: 72,
+  },
+  backText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#0a84ff',
+  },
+  headerTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  headerAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 3,
+    width: 72,
+  },
+  headerAddText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#0a84ff',
+  },
+  container: { flex: 1 },
+  scrollContent: {
+    padding: 16,
+    paddingBottom: 50,
+  },
+  centeredContainer: {
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
   },
   segmentContainer: {
     flexDirection: 'row',
-    margin: 16,
-    padding: 6,
-    borderRadius: 16,
-    borderWidth: 1.5,
-    borderColor: 'rgba(150,150,150,0.08)',
+    padding: 4,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(150,150,150,0.12)',
+    marginBottom: 18,
   },
   segmentBtn: {
     flex: 1,
     paddingVertical: 10,
-    borderRadius: 12,
+    borderRadius: 10,
     alignItems: 'center',
-    justifyContent: 'center',
   },
   segmentBtnActive: {
-    backgroundColor: 'rgba(10, 132, 255, 0.1)',
+    backgroundColor: '#0a84ff',
   },
   segmentBtnText: {
     fontSize: 13,
@@ -577,68 +688,60 @@ const styles = StyleSheet.create({
     color: '#8e8e93',
   },
   segmentBtnTextActive: {
-    color: '#0a84ff',
+    color: '#fff',
     fontWeight: '700',
   },
   summaryCard: {
-    borderRadius: 24,
+    borderRadius: 22,
     padding: 20,
-    marginBottom: 20,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.1,
-    shadowRadius: 16,
-    elevation: 8,
+    marginBottom: 18,
     borderWidth: 1,
-    borderColor: 'rgba(150, 150, 150, 0.08)',
+    borderColor: 'rgba(150,150,150,0.1)',
   },
   summaryLabel: {
-    fontSize: 13,
+    fontSize: 11,
     fontWeight: '700',
     color: '#8e8e93',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
+    letterSpacing: 0.9,
     marginBottom: 6,
   },
   summaryValues: {
     fontSize: 24,
     fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+    marginBottom: 10,
+  },
+  fixedSubtext: {
+    fontSize: 12,
+    color: '#8e8e93',
     marginBottom: 12,
   },
   progressBarBg: {
-    height: 8,
+    height: 7,
     borderRadius: 4,
     width: '100%',
+    overflow: 'hidden',
+  },
+  splitBarBg: {
+    height: 7,
+    borderRadius: 4,
+    width: '100%',
+    flexDirection: 'row',
     overflow: 'hidden',
   },
   progressBarFill: {
     height: '100%',
     borderRadius: 4,
   },
-  subtitle: { 
-    fontSize: 13, 
-    color: '#8e8e93', 
-    marginBottom: 24, 
-    lineHeight: 18,
-    marginLeft: 4,
-  },
   budgetCard: {
-    borderRadius: 20,
+    borderRadius: 18,
     padding: 16,
-    marginBottom: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.05,
-    shadowRadius: 8,
-    elevation: 4,
-    borderWidth: 1.5,
-    borderColor: 'rgba(150,150,150,0.06)',
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(150,150,150,0.1)',
   },
   overBudgetGlow: {
-    borderColor: '#ff453a',
-    shadowColor: '#ff453a',
-    shadowOpacity: 0.15,
-    shadowRadius: 12,
+    borderColor: 'rgba(255,69,58,0.5)',
   },
   rowHeader: {
     flexDirection: 'row',
@@ -646,17 +749,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 12,
   },
+  catIconBadge: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   categoryLabel: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '700',
   },
   spentText: {
     fontSize: 13,
     color: '#8e8e93',
-  },
-  utilizationBarContainer: {
-    marginBottom: 16,
-    gap: 6,
+    fontVariant: ['tabular-nums'],
   },
   pctLabel: {
     fontSize: 11,
@@ -668,81 +775,56 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  inputGroup: { 
-    flexDirection: 'row', 
-    alignItems: 'center', 
+  inputGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 6,
   },
-  currency: { 
-    fontSize: 18, 
-    fontWeight: '700', 
+  currency: {
+    fontSize: 16,
+    fontWeight: '700',
     color: '#8e8e93',
   },
   input: {
-    backgroundColor: 'rgba(150, 150, 150, 0.05)',
-    borderRadius: 12,
+    backgroundColor: 'rgba(150,150,150,0.06)',
+    borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '600',
     width: 120,
-    borderWidth: 1.5,
-    borderColor: 'rgba(150,150,150,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(150,150,150,0.14)',
   },
-  saveBtn: { 
-    backgroundColor: '#0a84ff', 
-    paddingHorizontal: 16, 
-    paddingVertical: 10, 
-    borderRadius: 12,
+  saveBtn: {
+    backgroundColor: '#0a84ff',
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 10,
   },
-  saveText: { 
-    color: '#fff', 
+  saveText: {
+    color: '#fff',
     fontWeight: '700',
     fontSize: 13,
   },
-  
-  // Recurring Commitment elements
-  sectionTitleHeader: {
-    fontSize: 18,
-    fontWeight: '800',
-    letterSpacing: -0.3,
-  },
-  addBtn: {
-    backgroundColor: '#34c759',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 12,
-  },
-  addBtnText: {
-    color: '#fff',
-    fontWeight: '700',
-    fontSize: 12,
-  },
   emptyCard: {
-    borderRadius: 24,
+    borderRadius: 22,
     padding: 30,
     alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1.5,
-    borderColor: 'rgba(150,150,150,0.06)',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(150,150,150,0.1)',
   },
   emptyCardText: {
     fontSize: 15,
     fontWeight: '700',
-    color: '#8e8e93',
-    textAlign: 'center',
   },
   recurringCard: {
-    borderRadius: 20,
+    borderRadius: 18,
     padding: 16,
-    marginBottom: 14,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.05,
-    shadowRadius: 8,
-    elevation: 4,
-    borderWidth: 1.5,
-    borderColor: 'rgba(150,150,150,0.06)',
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(150,150,150,0.1)',
   },
   recHeader: {
     flexDirection: 'row',
@@ -751,49 +833,58 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   recMerchant: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '700',
   },
   recSubtext: {
     fontSize: 12,
     color: '#8e8e93',
-    marginTop: 4,
+    marginTop: 2,
   },
   recAmountText: {
-    fontSize: 17,
+    fontSize: 16,
     fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  statusPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  statusPillText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
   recActions: {
     flexDirection: 'row',
-    gap: 10,
+    gap: 8,
   },
   recActionBtn: {
     flex: 1,
+    flexDirection: 'row',
+    gap: 5,
     paddingVertical: 8,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  editBtn: {
+    backgroundColor: 'rgba(10, 132, 255, 0.12)',
+  },
   pauseBtn: {
-    backgroundColor: 'rgba(255, 149, 0, 0.08)',
+    backgroundColor: 'rgba(255, 159, 10, 0.12)',
   },
   resumeBtn: {
-    backgroundColor: 'rgba(52, 199, 89, 0.08)',
+    backgroundColor: 'rgba(52, 199, 89, 0.12)',
   },
   deleteBtn: {
-    backgroundColor: 'rgba(255, 59, 48, 0.08)',
+    flex: 0.45,
+    backgroundColor: 'rgba(255, 69, 58, 0.12)',
   },
   recActionBtnText: {
     fontWeight: '700',
     fontSize: 12,
   },
-  deleteBtnText: {
-    color: '#ff3b30',
-    fontWeight: '700',
-    fontSize: 12,
-  },
-  
-  // Modal forms
   modalOverlay: {
     flex: 1,
     justifyContent: 'flex-end',
@@ -801,55 +892,51 @@ const styles = StyleSheet.create({
   modalContent: {
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
-    padding: 24,
-    paddingBottom: 40,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -6 },
-    shadowOpacity: 0.15,
-    shadowRadius: 16,
-    elevation: 24,
+    padding: 22,
+    paddingBottom: 34,
+    width: '100%',
+    maxWidth: 600,
+    alignSelf: 'center',
   },
   modalHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 20,
+    marginBottom: 16,
   },
   modalTitle: {
-    fontSize: 20,
+    fontSize: 19,
     fontWeight: '800',
-    letterSpacing: -0.5,
   },
   formLabel: {
     fontSize: 12,
     fontWeight: '700',
     color: '#8e8e93',
     textTransform: 'uppercase',
-    letterSpacing: 0.5,
     marginBottom: 6,
   },
   modalInput: {
-    borderWidth: 1.5,
-    borderRadius: 14,
-    paddingHorizontal: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(150,150,150,0.16)',
+    borderRadius: 12,
+    paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
-    marginBottom: 16,
-    backgroundColor: 'rgba(150,150,150,0.05)',
-    borderColor: 'rgba(150,150,150,0.08)',
+    marginBottom: 14,
+    backgroundColor: 'rgba(150,150,150,0.06)',
   },
   userBtn: {
     flex: 1,
     paddingVertical: 10,
     borderRadius: 12,
-    backgroundColor: 'rgba(150,150,150,0.08)',
+    backgroundColor: 'rgba(150,150,150,0.1)',
     alignItems: 'center',
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderColor: 'transparent',
   },
   userBtnActive: {
+    backgroundColor: 'rgba(10, 132, 255, 0.16)',
     borderColor: '#0a84ff',
-    backgroundColor: 'rgba(10, 132, 255, 0.1)',
   },
   userBtnText: {
     color: '#8e8e93',
@@ -861,67 +948,32 @@ const styles = StyleSheet.create({
   },
   catPill: {
     paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 10,
-    backgroundColor: 'rgba(150, 150, 150, 0.08)',
-    marginRight: 6,
-    alignSelf: 'center',
+    paddingVertical: 7,
+    borderRadius: 14,
+    backgroundColor: 'rgba(150,150,150,0.1)',
+    marginRight: 8,
   },
   catPillActive: {
-    backgroundColor: 'rgba(10, 132, 255, 0.1)',
+    backgroundColor: '#0a84ff',
   },
   catText: {
     color: '#8e8e93',
-    fontSize: 11,
     fontWeight: '600',
+    fontSize: 12,
   },
   catTextActive: {
-    color: '#0a84ff',
+    color: '#fff',
     fontWeight: '700',
   },
   modalSaveBtn: {
-    paddingVertical: 14,
-    borderRadius: 16,
     backgroundColor: '#0a84ff',
+    paddingVertical: 14,
+    borderRadius: 14,
     alignItems: 'center',
-    marginTop: 20,
   },
   modalSaveBtnText: {
     color: '#fff',
     fontWeight: '700',
     fontSize: 15,
-  },
-  backHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingTop: 16,
-    paddingBottom: 16,
-    paddingHorizontal: 16,
-    borderBottomWidth: 1.5,
-    borderColor: 'rgba(150,150,150,0.08)',
-  },
-  backBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    width: 60,
-    backgroundColor: 'transparent',
-  },
-  backArrow: {
-    fontSize: 28,
-    fontWeight: '300',
-    color: '#0a84ff',
-    marginTop: -4,
-  },
-  backText: {
-    fontSize: 15,
-    fontWeight: '500',
-    color: '#0a84ff',
-  },
-  headerTitle: {
-    fontSize: 17,
-    fontWeight: '700',
-    textAlign: 'center',
   },
 });
