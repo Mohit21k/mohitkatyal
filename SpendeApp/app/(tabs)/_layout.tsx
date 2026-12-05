@@ -66,9 +66,9 @@ export default function TabLayout() {
           borderTopWidth: 1,
           borderWidth: 1,
           borderColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)',
-          height: 66,
-          paddingTop: 6,
-          paddingBottom: 8,
+          height: 70,
+          paddingTop: 5,
+          paddingBottom: 11,
           shadowColor: '#000',
           shadowOffset: { width: 0, height: 10 },
           shadowOpacity: isDark ? 0.45 : 0.12,
@@ -79,8 +79,8 @@ export default function TabLayout() {
         tabBarLabelStyle: {
           fontSize: 11,
           fontWeight: '700',
-          lineHeight: 15,
-          marginBottom: 1,
+          lineHeight: 16,
+          paddingBottom: 2,
         },
       }}
     >
@@ -132,8 +132,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     width: 44,
-    height: 30,
-    borderRadius: 15,
+    height: 28,
+    borderRadius: 14,
   },
   iconPillActive: {
     backgroundColor: 'rgba(10, 132, 255, 0.16)',

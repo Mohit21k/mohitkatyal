@@ -428,7 +428,7 @@ export default function InsightsScreen() {
           </View>
 
           {/* Interactive Timeframe Pills */}
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterStrip}>
+          <View style={styles.filterStrip} lightColor="transparent" darkColor="transparent">
             {(
               [
                 { key: 'this_month', label: 'This Month' },
@@ -451,13 +451,13 @@ export default function InsightsScreen() {
                     active && styles.tfPillActive,
                   ]}
                 >
-                  <Text style={[styles.tfPillText, active && styles.tfPillTextActive]}>
+                  <Text style={[styles.tfPillText, active && styles.tfPillTextActive]} numberOfLines={1}>
                     {tf.label}
                   </Text>
                 </Pressable>
               );
             })}
-          </ScrollView>
+          </View>
 
           {/* Spender Scope Switcher */}
           <View style={[styles.spenderSwitch, glassStyle]}>
@@ -915,21 +915,25 @@ const styles = StyleSheet.create({
     color: '#0a84ff',
   },
   filterStrip: {
+    flexDirection: 'row',
+    gap: 6,
     marginBottom: 10,
   },
   tfPill: {
-    paddingHorizontal: 14,
+    flex: 1,
+    paddingHorizontal: 6,
     paddingVertical: 8,
-    borderRadius: 14,
-    marginRight: 8,
+    borderRadius: 12,
     borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   tfPillActive: {
     backgroundColor: '#0a84ff',
     borderColor: '#0a84ff',
   },
   tfPillText: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '700',
     color: '#8e8e93',
   },
