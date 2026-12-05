@@ -16,7 +16,14 @@ import { supabase } from '@/lib/supabase';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useToast } from '@/components/Toast';
 import Colors from '@/constants/Colors';
-import { checkAndLogRecurringExpenses, getEffectiveBillingDay } from '@/lib/recurring';
+import {
+  checkAndLogRecurringExpenses,
+  getEffectiveBillingDay,
+  getBillScheduleState,
+  getEmiTenureInfo,
+  parseLocalDate,
+  RecurringBill,
+} from '@/lib/recurring';
 import { CATEGORIES, getCategoryMeta, formatINR, formatOrdinal, isSettlementRow } from '@/constants/categories';
 
 type BudgetRow = {
@@ -25,15 +32,10 @@ type BudgetRow = {
   spent: number;
 };
 
-type RecurringItem = {
-  id: string;
-  amount: number;
-  merchant: string;
-  category: string;
-  user_id: 'mohit' | 'ankita';
-  billing_day: number;
-  status: 'active' | 'paused';
-  last_logged_month?: string | null;
+const formatShortDate = (dateStr?: string | null): string => {
+  const d = parseLocalDate(dateStr);
+  if (!d) return '';
+  return d.toLocaleDateString('default', { month: 'short', year: 'numeric' });
 };
 
 export default function BudgetsScreen() {
@@ -46,7 +48,7 @@ export default function BudgetsScreen() {
   const [activeTab, setActiveTab] = useState<'budgets' | 'recurring'>('budgets');
 
   const [budgetRows, setBudgetRows] = useState<Record<string, BudgetRow>>({});
-  const [recurringList, setRecurringList] = useState<RecurringItem[]>([]);
+  const [recurringList, setRecurringList] = useState<RecurringBill[]>([]);
 
   // Add/Edit Recurring Modal State
   const [recModalVisible, setRecModalVisible] = useState(false);
@@ -56,6 +58,8 @@ export default function BudgetsScreen() {
   const [recSpender, setRecSpender] = useState<'Mohit' | 'Ankita'>('Mohit');
   const [recBillingDay, setRecBillingDay] = useState('');
   const [recCategory, setRecCategory] = useState('Recurring Expense');
+  const [recStartDate, setRecStartDate] = useState('');
+  const [recEndDate, setRecEndDate] = useState('');
 
   useEffect(() => {
     fetchData();
@@ -64,6 +68,7 @@ export default function BudgetsScreen() {
   const fetchData = async () => {
     setLoading(true);
     try {
+      await checkAndLogRecurringExpenses();
       await Promise.all([fetchBudgetsAndExpenses(), fetchRecurringExpenses()]);
     } finally {
       setLoading(false);
@@ -115,7 +120,7 @@ export default function BudgetsScreen() {
       .from('recurring_expenses')
       .select('*')
       .order('billing_day', { ascending: true });
-    if (data) setRecurringList(data as RecurringItem[]);
+    if (data) setRecurringList(data as RecurringBill[]);
   };
 
   const handleSaveBudget = async (category: string, amount: string) => {
@@ -138,22 +143,27 @@ export default function BudgetsScreen() {
   };
 
   const openNewRecurringModal = () => {
+    const todayIso = new Date().toISOString().slice(0, 10);
     setEditingRecId(null);
     setRecMerchant('');
     setRecAmount('');
     setRecBillingDay('');
     setRecSpender('Mohit');
     setRecCategory('Recurring Expense');
+    setRecStartDate(todayIso);
+    setRecEndDate('');
     setRecModalVisible(true);
   };
 
-  const openEditRecurringModal = (item: RecurringItem) => {
+  const openEditRecurringModal = (item: RecurringBill) => {
     setEditingRecId(item.id);
     setRecMerchant(item.merchant);
     setRecAmount(String(item.amount));
     setRecBillingDay(String(item.billing_day));
     setRecSpender(item.user_id === 'mohit' ? 'Mohit' : 'Ankita');
     setRecCategory(item.category || 'Recurring Expense');
+    setRecStartDate(item.start_date ? item.start_date.slice(0, 10) : '');
+    setRecEndDate(item.end_date ? item.end_date.slice(0, 10) : '');
     setRecModalVisible(true);
   };
 
@@ -173,7 +183,27 @@ export default function BudgetsScreen() {
       return;
     }
 
-    const payload = {
+    const startTrimmed = recStartDate.trim();
+    const endTrimmed = recEndDate.trim();
+
+    if (startTrimmed && !parseLocalDate(startTrimmed)) {
+      showToast('Start Date must be YYYY-MM-DD (e.g. 2026-12-01)', 'error');
+      return;
+    }
+    if (endTrimmed && !parseLocalDate(endTrimmed)) {
+      showToast('End Date must be YYYY-MM-DD (e.g. 2027-12-01)', 'error');
+      return;
+    }
+    if (startTrimmed && endTrimmed) {
+      const s = parseLocalDate(startTrimmed)!;
+      const e = parseLocalDate(endTrimmed)!;
+      if (e < s) {
+        showToast('End Date must be on or after Start Date', 'error');
+        return;
+      }
+    }
+
+    const basePayload: Record<string, any> = {
       amount: amt,
       merchant: recMerchant.trim(),
       category: recCategory,
@@ -181,21 +211,44 @@ export default function BudgetsScreen() {
       billing_day: day,
     };
 
-    const { error } = editingRecId
-      ? await supabase.from('recurring_expenses').update(payload).eq('id', editingRecId)
-      : await supabase.from('recurring_expenses').insert({ ...payload, status: 'active' });
+    const fullPayload: Record<string, any> = {
+      ...basePayload,
+      start_date: startTrimmed || null,
+      end_date: endTrimmed || null,
+    };
 
-    if (!error) {
+    // If editing a completed bill and extending end_date into the future, reactivate it
+    if (editingRecId) {
+      const endParsed = parseLocalDate(endTrimmed);
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      if (!endParsed || endParsed >= today) {
+        fullPayload.status = 'active';
+      }
+    }
+
+    let res = editingRecId
+      ? await supabase.from('recurring_expenses').update(fullPayload).eq('id', editingRecId)
+      : await supabase.from('recurring_expenses').insert({ ...fullPayload, status: 'active' });
+
+    if (res.error && res.error.message.toLowerCase().includes('column')) {
+      showToast('Run the start_date/end_date SQL in Supabase to save dates. Saving bill without dates...', 'info');
+      res = editingRecId
+        ? await supabase.from('recurring_expenses').update(basePayload).eq('id', editingRecId)
+        : await supabase.from('recurring_expenses').insert({ ...basePayload, status: 'active' });
+    }
+
+    if (!res.error) {
       showToast(editingRecId ? 'Recurring bill updated' : 'Recurring bill scheduled', 'success');
       setRecModalVisible(false);
-      await fetchRecurringExpenses();
       await checkAndLogRecurringExpenses();
+      await fetchRecurringExpenses();
     } else {
-      showToast('Error saving bill: ' + error.message, 'error');
+      showToast('Error saving bill: ' + res.error.message, 'error');
     }
   };
 
-  const handleDeleteRecurring = (item: RecurringItem) => {
+  const handleDeleteRecurring = (item: RecurringBill) => {
     confirm({
       title: 'Delete Recurring Bill',
       message: `Remove "${item.merchant}" (${formatINR(item.amount, false)}/mo)?`,
@@ -213,7 +266,7 @@ export default function BudgetsScreen() {
     });
   };
 
-  const handleToggleRecurringStatus = async (item: RecurringItem) => {
+  const handleToggleRecurringStatus = async (item: RecurringBill) => {
     const newStatus = item.status === 'active' ? 'paused' : 'active';
     const { error } = await supabase
       .from('recurring_expenses')
@@ -228,7 +281,7 @@ export default function BudgetsScreen() {
 
   if (loading) {
     return (
-      <View style={[styles.outerContainer, styles.center]} lightColor="#f8f9fa" darkColor="#0c0d12">
+      <View style={[styles.outerContainer, styles.center]} lightColor="transparent" darkColor="transparent">
         <ActivityIndicator size="large" color="#0a84ff" />
       </View>
     );
@@ -237,26 +290,41 @@ export default function BudgetsScreen() {
   const totalSpent = Object.values(budgetRows).reduce((sum, r) => sum + r.spent, 0);
   const totalBudgeted = Object.values(budgetRows).reduce((sum, r) => sum + (Number(r.limit) || 0), 0);
 
-  // Recurring summary stats
-  const activeRecurring = recurringList.filter((r) => r.status === 'active');
-  const totalFixedMonthly = activeRecurring.reduce((s, r) => s + Number(r.amount), 0);
-  const mohitFixed = activeRecurring
+  const now = new Date();
+  const currentMonthLabel = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const todayDate = now.getDate();
+
+  // Only count bills that are genuinely active THIS month (respects start_date & end_date!)
+  const activeThisMonth = recurringList.filter(
+    (r) => getBillScheduleState(r, now) === 'active_this_month'
+  );
+  const totalFixedMonthly = activeThisMonth.reduce((s, r) => s + Number(r.amount), 0);
+  const mohitFixed = activeThisMonth
     .filter((r) => r.user_id === 'mohit')
     .reduce((s, r) => s + Number(r.amount), 0);
-  const ankitaFixed = activeRecurring
+  const ankitaFixed = activeThisMonth
     .filter((r) => r.user_id === 'ankita')
     .reduce((s, r) => s + Number(r.amount), 0);
   const mohitFixedPct = totalFixedMonthly > 0 ? (mohitFixed / totalFixedMonthly) * 100 : 50;
   const ankitaFixedPct = totalFixedMonthly > 0 ? (ankitaFixed / totalFixedMonthly) * 100 : 50;
 
-  const now = new Date();
-  const currentMonthLabel = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const todayDate = now.getDate();
+  const glassStyle = {
+    backgroundColor: isDark ? 'rgba(20, 22, 31, 0.8)' : 'rgba(255, 255, 255, 0.9)',
+    borderColor: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(0, 0, 0, 0.07)',
+    ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(16px)' } as any) : {}),
+  };
 
   return (
-    <View style={styles.outerContainer} lightColor="#f8f9fa" darkColor="#0c0d12">
+    <View style={styles.outerContainer} lightColor="transparent" darkColor="transparent">
       {/* Custom Top Header */}
-      <View style={styles.backHeader} lightColor="#ffffff" darkColor="#111218">
+      <View
+        style={[
+          styles.backHeader,
+          {
+            backgroundColor: isDark ? 'rgba(14, 15, 22, 0.92)' : 'rgba(255, 255, 255, 0.92)',
+          },
+        ]}
+      >
         <View style={styles.headerInner} lightColor="transparent" darkColor="transparent">
           <Pressable
             onPress={() => router.back()}
@@ -282,7 +350,7 @@ export default function BudgetsScreen() {
       <ScrollView style={styles.container} contentContainerStyle={styles.scrollContent}>
         <View style={styles.centeredContainer} lightColor="transparent" darkColor="transparent">
           {/* Segmented Controller */}
-          <View style={[styles.segmentContainer, { backgroundColor: isDark ? '#16171d' : '#ffffff' }]}>
+          <View style={[styles.segmentContainer, glassStyle]}>
             <Pressable
               style={[styles.segmentBtn, activeTab === 'budgets' && styles.segmentBtnActive]}
               onPress={() => setActiveTab('budgets')}
@@ -296,14 +364,14 @@ export default function BudgetsScreen() {
               onPress={() => setActiveTab('recurring')}
             >
               <Text style={[styles.segmentBtnText, activeTab === 'recurring' && styles.segmentBtnTextActive]}>
-                Recurring Bills ({activeRecurring.length})
+                Recurring Bills ({activeThisMonth.length})
               </Text>
             </Pressable>
           </View>
 
           {activeTab === 'budgets' ? (
             <>
-              <View style={styles.summaryCard} lightColor="#ffffff" darkColor="#16171d">
+              <View style={[styles.summaryCard, glassStyle]}>
                 <Text style={styles.summaryLabel}>TOTAL BUDGET PROGRESS</Text>
                 <Text style={styles.summaryValues}>
                   {formatINR(totalSpent, false)}{' '}
@@ -334,9 +402,7 @@ export default function BudgetsScreen() {
                 return (
                   <View
                     key={cat}
-                    style={[styles.budgetCard, isOver && styles.overBudgetGlow]}
-                    lightColor="#ffffff"
-                    darkColor="#16171d"
+                    style={[styles.budgetCard, glassStyle, isOver && styles.overBudgetGlow]}
                   >
                     <View style={styles.rowHeader} lightColor="transparent" darkColor="transparent">
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }} lightColor="transparent" darkColor="transparent">
@@ -400,8 +466,8 @@ export default function BudgetsScreen() {
           ) : (
             <>
               {/* Fixed Monthly Commitments Summary Card */}
-              <View style={styles.summaryCard} lightColor="#ffffff" darkColor="#16171d">
-                <Text style={styles.summaryLabel}>FIXED MONTHLY COMMITMENTS</Text>
+              <View style={[styles.summaryCard, glassStyle]}>
+                <Text style={styles.summaryLabel}>ACTIVE MONTHLY COMMITMENTS</Text>
                 <Text style={styles.summaryValues}>
                   {formatINR(totalFixedMonthly)}{' '}
                   <Text style={{ fontSize: 14, color: '#8e8e93', fontWeight: '500' }}>/ mo</Text>
@@ -411,7 +477,7 @@ export default function BudgetsScreen() {
                   {'  •  '}
                   <Text style={{ color: '#0a84ff', fontWeight: '700' }}>Ankita: {formatINR(ankitaFixed, false)}</Text>
                   {'  •  '}
-                  {activeRecurring.length} Active
+                  {activeThisMonth.length} Active This Month
                 </Text>
                 <View style={styles.splitBarBg} lightColor="#e5e5ea" darkColor="#262730">
                   <View style={{ width: `${mohitFixedPct}%`, height: '100%', backgroundColor: '#ff9f0a' }} />
@@ -420,11 +486,11 @@ export default function BudgetsScreen() {
               </View>
 
               {recurringList.length === 0 ? (
-                <View style={styles.emptyCard} lightColor="#ffffff" darkColor="#16171d">
+                <View style={[styles.emptyCard, glassStyle]}>
                   <Ionicons name="repeat-outline" size={34} color="#8e8e93" />
                   <Text style={styles.emptyCardText}>No recurring bills scheduled yet</Text>
                   <Text style={{ fontSize: 13, color: '#8e8e93', textAlign: 'center', marginBottom: 14 }}>
-                    Auto-log monthly EMIs, Rent, Fiber, or subscriptions on their billing day.
+                    Auto-log monthly EMIs, Rent, Fiber, or subscriptions with optional start and end dates.
                   </Text>
                   <Pressable style={styles.saveBtn} onPress={openNewRecurringModal}>
                     <Text style={styles.saveText}>+ Schedule First Bill</Text>
@@ -433,12 +499,22 @@ export default function BudgetsScreen() {
               ) : (
                 recurringList.map((item) => {
                   const meta = getCategoryMeta(item.category);
+                  const scheduleState = getBillScheduleState(item, now);
                   const isLoggedThisMonth = item.last_logged_month === currentMonthLabel;
                   const effectiveDay = getEffectiveBillingDay(item.billing_day, now.getFullYear(), now.getMonth());
                   const daysUntil = effectiveDay - todayDate;
+                  const tenure = getEmiTenureInfo(item, now);
+                  const isDimmed = scheduleState === 'completed' || scheduleState === 'paused';
 
                   return (
-                    <View key={item.id} style={styles.recurringCard} lightColor="#ffffff" darkColor="#16171d">
+                    <View
+                      key={item.id}
+                      style={[
+                        styles.recurringCard,
+                        glassStyle,
+                        { borderLeftWidth: 3.5, borderLeftColor: isDimmed ? '#8e8e93' : meta.color },
+                      ]}
+                    >
                       <View style={styles.recHeader} lightColor="transparent" darkColor="transparent">
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11, flex: 1 }} lightColor="transparent" darkColor="transparent">
                           <View style={[styles.catIconBadge, { backgroundColor: meta.bg }]}>
@@ -449,16 +525,37 @@ export default function BudgetsScreen() {
                             <Text style={styles.recSubtext}>
                               {formatOrdinal(item.billing_day)} of month • {item.user_id === 'mohit' ? 'Mohit' : 'Ankita'} • {item.category}
                             </Text>
+                            {(item.start_date || item.end_date) && (
+                              <Text style={styles.tenureDateText}>
+                                {item.start_date ? formatShortDate(item.start_date) : 'Start'}
+                                {' → '}
+                                {item.end_date ? formatShortDate(item.end_date) : 'Ongoing'}
+                                {tenure.remainingMonths !== null && scheduleState !== 'completed'
+                                  ? ` • ${tenure.remainingMonths} ${tenure.remainingMonths === 1 ? 'EMI' : 'EMIs'} left`
+                                  : ''}
+                              </Text>
+                            )}
                           </View>
                         </View>
 
                         <View style={{ alignItems: 'flex-end', gap: 4 }} lightColor="transparent" darkColor="transparent">
-                          <Text style={[styles.recAmountText, item.status === 'paused' && { opacity: 0.45 }]}>
+                          <Text style={[styles.recAmountText, isDimmed && { opacity: 0.45 }]}>
                             {formatINR(item.amount, false)}
                           </Text>
-                          {item.status === 'paused' ? (
+
+                          {scheduleState === 'completed' ? (
+                            <View style={[styles.statusPill, { backgroundColor: 'rgba(175,82,222,0.16)' }]}>
+                              <Text style={[styles.statusPillText, { color: '#bf5af2' }]}>Ended</Text>
+                            </View>
+                          ) : scheduleState === 'paused' ? (
                             <View style={[styles.statusPill, { backgroundColor: 'rgba(142,142,147,0.16)' }]}>
                               <Text style={[styles.statusPillText, { color: '#8e8e93' }]}>Paused</Text>
+                            </View>
+                          ) : scheduleState === 'upcoming_start' ? (
+                            <View style={[styles.statusPill, { backgroundColor: 'rgba(10,132,255,0.15)' }]}>
+                              <Text style={[styles.statusPillText, { color: '#0a84ff' }]}>
+                                Starts {formatShortDate(item.start_date)}
+                              </Text>
                             </View>
                           ) : isLoggedThisMonth ? (
                             <View style={[styles.statusPill, { backgroundColor: 'rgba(52,199,89,0.14)' }]}>
@@ -474,6 +571,29 @@ export default function BudgetsScreen() {
                         </View>
                       </View>
 
+                      {/* EMI Tenure Progress Bar when both Start & End dates are set */}
+                      {tenure.progressPct !== null && tenure.totalMonths !== null && (
+                        <View style={{ marginBottom: 12 }} lightColor="transparent" darkColor="transparent">
+                          <View style={styles.emiProgressHeader} lightColor="transparent" darkColor="transparent">
+                            <Text style={styles.emiProgressLabel}>
+                              EMI Progress: {tenure.elapsedMonths} of {tenure.totalMonths} months
+                            </Text>
+                            <Text style={styles.emiProgressLabel}>{tenure.progressPct.toFixed(0)}%</Text>
+                          </View>
+                          <View style={styles.progressBarBg} lightColor="#e5e5ea" darkColor="#262730">
+                            <View
+                              style={[
+                                styles.progressBarFill,
+                                {
+                                  width: `${tenure.progressPct}%`,
+                                  backgroundColor: scheduleState === 'completed' ? '#bf5af2' : meta.color,
+                                },
+                              ]}
+                            />
+                          </View>
+                        </View>
+                      )}
+
                       <View style={styles.recActions} lightColor="transparent" darkColor="transparent">
                         <Pressable
                           style={[styles.recActionBtn, styles.editBtn]}
@@ -482,27 +602,29 @@ export default function BudgetsScreen() {
                           <Ionicons name="pencil-outline" size={14} color="#0a84ff" />
                           <Text style={[styles.recActionBtnText, { color: '#0a84ff' }]}>Edit</Text>
                         </Pressable>
-                        <Pressable
-                          style={[
-                            styles.recActionBtn,
-                            item.status === 'active' ? styles.pauseBtn : styles.resumeBtn,
-                          ]}
-                          onPress={() => handleToggleRecurringStatus(item)}
-                        >
-                          <Ionicons
-                            name={item.status === 'active' ? 'pause-outline' : 'play-outline'}
-                            size={14}
-                            color={item.status === 'active' ? '#ff9f0a' : '#34c759'}
-                          />
-                          <Text
+                        {scheduleState !== 'completed' && (
+                          <Pressable
                             style={[
-                              styles.recActionBtnText,
-                              { color: item.status === 'active' ? '#ff9f0a' : '#34c759' },
+                              styles.recActionBtn,
+                              item.status === 'active' ? styles.pauseBtn : styles.resumeBtn,
                             ]}
+                            onPress={() => handleToggleRecurringStatus(item)}
                           >
-                            {item.status === 'active' ? 'Pause' : 'Resume'}
-                          </Text>
-                        </Pressable>
+                            <Ionicons
+                              name={item.status === 'active' ? 'pause-outline' : 'play-outline'}
+                              size={14}
+                              color={item.status === 'active' ? '#ff9f0a' : '#34c759'}
+                            />
+                            <Text
+                              style={[
+                                styles.recActionBtnText,
+                                { color: item.status === 'active' ? '#ff9f0a' : '#34c759' },
+                              ]}
+                            >
+                              {item.status === 'active' ? 'Pause' : 'Resume'}
+                            </Text>
+                          </Pressable>
+                        )}
                         <Pressable
                           style={[styles.recActionBtn, styles.deleteBtn]}
                           onPress={() => handleDeleteRecurring(item)}
@@ -519,7 +641,7 @@ export default function BudgetsScreen() {
         </View>
       </ScrollView>
 
-      {/* Add / Edit Recurring Modal */}
+      {/* Add / Edit Recurring Modal with Start Date & End Date */}
       <Modal
         visible={recModalVisible}
         transparent
@@ -528,82 +650,111 @@ export default function BudgetsScreen() {
       >
         <View style={styles.modalOverlay} lightColor="rgba(0,0,0,0.5)" darkColor="rgba(0,0,0,0.75)">
           <View style={styles.modalContent} lightColor="#ffffff" darkColor="#16171d">
-            <View style={styles.modalHeader} lightColor="transparent" darkColor="transparent">
-              <Text style={styles.modalTitle}>
-                {editingRecId ? 'Edit Recurring Bill' : 'Schedule Recurring Bill'}
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <View style={styles.modalHeader} lightColor="transparent" darkColor="transparent">
+                <Text style={styles.modalTitle}>
+                  {editingRecId ? 'Edit Recurring Bill' : 'Schedule Recurring Bill'}
+                </Text>
+                <Pressable onPress={() => setRecModalVisible(false)} style={{ padding: 4 }}>
+                  <Ionicons name="close" size={22} color="#8e8e93" />
+                </Pressable>
+              </View>
+
+              <Text style={styles.formLabel}>Bill / EMI Name</Text>
+              <TextInput
+                style={[styles.modalInput, { color: Colors[colorScheme].text }]}
+                placeholder="e.g. Home Loan EMI, Car EMI, Airtel Fiber"
+                placeholderTextColor="#8e8e93"
+                value={recMerchant}
+                onChangeText={setRecMerchant}
+              />
+
+              <View style={{ flexDirection: 'row', gap: 12 }} lightColor="transparent" darkColor="transparent">
+                <View style={{ flex: 1 }} lightColor="transparent" darkColor="transparent">
+                  <Text style={styles.formLabel}>Amount (₹)</Text>
+                  <TextInput
+                    style={[styles.modalInput, { color: Colors[colorScheme].text }]}
+                    placeholder="0.00"
+                    placeholderTextColor="#8e8e93"
+                    keyboardType="numeric"
+                    value={recAmount}
+                    onChangeText={setRecAmount}
+                  />
+                </View>
+                <View style={{ flex: 1 }} lightColor="transparent" darkColor="transparent">
+                  <Text style={styles.formLabel}>Billing Day (1-31)</Text>
+                  <TextInput
+                    style={[styles.modalInput, { color: Colors[colorScheme].text }]}
+                    placeholder="e.g. 5"
+                    placeholderTextColor="#8e8e93"
+                    keyboardType="numeric"
+                    value={recBillingDay}
+                    onChangeText={setRecBillingDay}
+                  />
+                </View>
+              </View>
+
+              {/* Start Date & End Date */}
+              <View style={{ flexDirection: 'row', gap: 12 }} lightColor="transparent" darkColor="transparent">
+                <View style={{ flex: 1 }} lightColor="transparent" darkColor="transparent">
+                  <Text style={styles.formLabel}>Start Date</Text>
+                  <TextInput
+                    style={[styles.modalInput, { color: Colors[colorScheme].text, marginBottom: 6 }]}
+                    placeholder="YYYY-MM-DD"
+                    placeholderTextColor="#8e8e93"
+                    value={recStartDate}
+                    onChangeText={setRecStartDate}
+                  />
+                </View>
+                <View style={{ flex: 1 }} lightColor="transparent" darkColor="transparent">
+                  <Text style={styles.formLabel}>End Date (EMIs)</Text>
+                  <TextInput
+                    style={[styles.modalInput, { color: Colors[colorScheme].text, marginBottom: 6 }]}
+                    placeholder="Optional"
+                    placeholderTextColor="#8e8e93"
+                    value={recEndDate}
+                    onChangeText={setRecEndDate}
+                  />
+                </View>
+              </View>
+              <Text style={styles.dateHelperHint}>
+                Set an End Date for fixed-tenure EMIs to auto-stop logging once paid off. Leave blank for ongoing bills.
               </Text>
-              <Pressable onPress={() => setRecModalVisible(false)} style={{ padding: 4 }}>
-                <Ionicons name="close" size={22} color="#8e8e93" />
+
+              <Text style={styles.formLabel}>Expected Spender</Text>
+              <View style={{ flexDirection: 'row', gap: 10, marginBottom: 14 }} lightColor="transparent" darkColor="transparent">
+                {(['Mohit', 'Ankita'] as const).map((user) => (
+                  <Pressable
+                    key={user}
+                    style={[styles.userBtn, recSpender === user && styles.userBtnActive]}
+                    onPress={() => setRecSpender(user)}
+                  >
+                    <Text style={[styles.userBtnText, recSpender === user && styles.userBtnTextActive]}>
+                      {user}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+
+              <Text style={styles.formLabel}>Category</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 18 }}>
+                {CATEGORIES.map((cat) => (
+                  <Pressable
+                    key={cat}
+                    onPress={() => setRecCategory(cat)}
+                    style={[styles.catPill, recCategory === cat && styles.catPillActive]}
+                  >
+                    <Text style={[styles.catText, recCategory === cat && styles.catTextActive]}>{cat}</Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+
+              <Pressable style={styles.modalSaveBtn} onPress={handleSaveRecurring}>
+                <Text style={styles.modalSaveBtnText}>
+                  {editingRecId ? 'Save Changes' : 'Schedule Bill'}
+                </Text>
               </Pressable>
-            </View>
-
-            <Text style={styles.formLabel}>Bill / EMI Name</Text>
-            <TextInput
-              style={[styles.modalInput, { color: Colors[colorScheme].text }]}
-              placeholder="e.g. Home Rent, Car EMI, Airtel Fiber"
-              placeholderTextColor="#8e8e93"
-              value={recMerchant}
-              onChangeText={setRecMerchant}
-            />
-
-            <View style={{ flexDirection: 'row', gap: 12 }} lightColor="transparent" darkColor="transparent">
-              <View style={{ flex: 1 }} lightColor="transparent" darkColor="transparent">
-                <Text style={styles.formLabel}>Amount (₹)</Text>
-                <TextInput
-                  style={[styles.modalInput, { color: Colors[colorScheme].text }]}
-                  placeholder="0.00"
-                  placeholderTextColor="#8e8e93"
-                  keyboardType="numeric"
-                  value={recAmount}
-                  onChangeText={setRecAmount}
-                />
-              </View>
-              <View style={{ flex: 1 }} lightColor="transparent" darkColor="transparent">
-                <Text style={styles.formLabel}>Billing Day (1-31)</Text>
-                <TextInput
-                  style={[styles.modalInput, { color: Colors[colorScheme].text }]}
-                  placeholder="e.g. 5"
-                  placeholderTextColor="#8e8e93"
-                  keyboardType="numeric"
-                  value={recBillingDay}
-                  onChangeText={setRecBillingDay}
-                />
-              </View>
-            </View>
-
-            <Text style={styles.formLabel}>Expected Spender</Text>
-            <View style={{ flexDirection: 'row', gap: 10, marginBottom: 14 }} lightColor="transparent" darkColor="transparent">
-              {(['Mohit', 'Ankita'] as const).map((user) => (
-                <Pressable
-                  key={user}
-                  style={[styles.userBtn, recSpender === user && styles.userBtnActive]}
-                  onPress={() => setRecSpender(user)}
-                >
-                  <Text style={[styles.userBtnText, recSpender === user && styles.userBtnTextActive]}>
-                    {user}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-
-            <Text style={styles.formLabel}>Category</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 18 }}>
-              {CATEGORIES.map((cat) => (
-                <Pressable
-                  key={cat}
-                  onPress={() => setRecCategory(cat)}
-                  style={[styles.catPill, recCategory === cat && styles.catPillActive]}
-                >
-                  <Text style={[styles.catText, recCategory === cat && styles.catTextActive]}>{cat}</Text>
-                </Pressable>
-              ))}
             </ScrollView>
-
-            <Pressable style={styles.modalSaveBtn} onPress={handleSaveRecurring}>
-              <Text style={styles.modalSaveBtnText}>
-                {editingRecId ? 'Save Changes' : 'Schedule Bill'}
-              </Text>
-            </Pressable>
           </View>
         </View>
       </Modal>
@@ -649,7 +800,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'flex-end',
     gap: 3,
-    width: 72,
+    width: 76,
   },
   headerAddText: {
     fontSize: 15,
@@ -671,7 +822,6 @@ const styles = StyleSheet.create({
     padding: 4,
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: 'rgba(150,150,150,0.12)',
     marginBottom: 18,
   },
   segmentBtn: {
@@ -697,7 +847,6 @@ const styles = StyleSheet.create({
     padding: 20,
     marginBottom: 18,
     borderWidth: 1,
-    borderColor: 'rgba(150,150,150,0.1)',
   },
   summaryLabel: {
     fontSize: 11,
@@ -739,7 +888,6 @@ const styles = StyleSheet.create({
     padding: 16,
     marginBottom: 12,
     borderWidth: 1,
-    borderColor: 'rgba(150,150,150,0.1)',
   },
   overBudgetGlow: {
     borderColor: 'rgba(255,69,58,0.5)',
@@ -814,7 +962,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     borderWidth: 1,
-    borderColor: 'rgba(150,150,150,0.1)',
   },
   emptyCardText: {
     fontSize: 15,
@@ -825,13 +972,12 @@ const styles = StyleSheet.create({
     padding: 16,
     marginBottom: 12,
     borderWidth: 1,
-    borderColor: 'rgba(150,150,150,0.1)',
   },
   recHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 14,
+    marginBottom: 12,
   },
   recMerchant: {
     fontSize: 15,
@@ -841,6 +987,12 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#8e8e93',
     marginTop: 2,
+  },
+  tenureDateText: {
+    fontSize: 11,
+    color: '#0a84ff',
+    fontWeight: '600',
+    marginTop: 3,
   },
   recAmountText: {
     fontSize: 16,
@@ -855,6 +1007,16 @@ const styles = StyleSheet.create({
   statusPillText: {
     fontSize: 11,
     fontWeight: '700',
+  },
+  emiProgressHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 5,
+  },
+  emiProgressLabel: {
+    fontSize: 11,
+    color: '#8e8e93',
+    fontWeight: '600',
   },
   recActions: {
     flexDirection: 'row',
@@ -895,6 +1057,7 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 28,
     padding: 22,
     paddingBottom: 34,
+    maxHeight: '88%',
     width: '100%',
     maxWidth: 600,
     alignSelf: 'center',
@@ -915,6 +1078,12 @@ const styles = StyleSheet.create({
     color: '#8e8e93',
     textTransform: 'uppercase',
     marginBottom: 6,
+  },
+  dateHelperHint: {
+    fontSize: 11,
+    color: '#8e8e93',
+    lineHeight: 16,
+    marginBottom: 14,
   },
   modalInput: {
     borderWidth: 1,
