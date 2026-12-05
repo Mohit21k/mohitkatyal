@@ -519,61 +519,73 @@ export default function DashboardScreen() {
         <View style={styles.centeredContainer} lightColor="transparent" darkColor="transparent">
           {/* Top Brand Header */}
           <View style={styles.topHeader} lightColor="transparent" darkColor="transparent">
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }} lightColor="transparent" darkColor="transparent">
-              <Text style={styles.title}>
-                Spende <Text style={styles.titleHighlight}>Together</Text>
-              </Text>
+            <Text style={styles.title}>
+              Spende <Text style={styles.titleHighlight}>Together</Text>
+            </Text>
+            <View
+              style={[
+                styles.statusBadge,
+                {
+                  backgroundColor:
+                    syncStatus === 'synced' ? 'rgba(52, 199, 89, 0.14)' : 'rgba(255, 149, 0, 0.16)',
+                },
+              ]}
+            >
               <View
                 style={[
-                  styles.statusBadge,
-                  {
-                    backgroundColor:
-                      syncStatus === 'synced' ? 'rgba(52, 199, 89, 0.14)' : 'rgba(255, 149, 0, 0.16)',
-                  },
+                  styles.statusDot,
+                  { backgroundColor: syncStatus === 'synced' ? '#34c759' : '#ff9500' },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.statusText,
+                  { color: syncStatus === 'synced' ? '#34c759' : '#ff9500' },
                 ]}
               >
-                <View
-                  style={[
-                    styles.statusDot,
-                    { backgroundColor: syncStatus === 'synced' ? '#34c759' : '#ff9500' },
-                  ]}
-                />
-                <Text
-                  style={[
-                    styles.statusText,
-                    { color: syncStatus === 'synced' ? '#34c759' : '#ff9500' },
-                  ]}
-                >
-                  {syncStatus === 'synced' ? 'Synced' : 'Offline'}
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.headerActions} lightColor="transparent" darkColor="transparent">
-              <Pressable
-                onPress={() => router.push('/search')}
-                style={({ pressed }) => [
-                  styles.headerPillBtn,
-                  { backgroundColor: isDark ? '#16171d' : '#ffffff', opacity: pressed ? 0.7 : 1 },
-                ]}
-              >
-                <Ionicons name="search-outline" size={15} color={Colors[colorScheme].text} />
-                <Text style={styles.headerPillText}>Search</Text>
-              </Pressable>
-              <Pressable
-                onPress={() => router.push('/budgets')}
-                style={({ pressed }) => [
-                  styles.headerPillBtn,
-                  { backgroundColor: isDark ? '#16171d' : '#ffffff', opacity: pressed ? 0.7 : 1 },
-                ]}
-              >
-                <Ionicons name="options-outline" size={15} color={Colors[colorScheme].text} />
-                <Text style={styles.headerPillText}>Budgets</Text>
-              </Pressable>
+                {syncStatus === 'synced' ? 'Synced' : 'Offline'}
+              </Text>
             </View>
           </View>
 
-          {/* Month Selector & Quick Add Row */}
+          {/* Quick Actions Bar (Search, Budgets, Add) */}
+          <View style={styles.quickActionBar} lightColor="transparent" darkColor="transparent">
+            <Pressable
+              onPress={() => router.push('/search')}
+              style={({ pressed }) => [
+                styles.headerPillBtn,
+                { backgroundColor: isDark ? '#16171d' : '#ffffff', opacity: pressed ? 0.7 : 1 },
+              ]}
+            >
+              <Ionicons name="search-outline" size={15} color={Colors[colorScheme].text} />
+              <Text style={styles.headerPillText}>Search</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => router.push('/budgets')}
+              style={({ pressed }) => [
+                styles.headerPillBtn,
+                { backgroundColor: isDark ? '#16171d' : '#ffffff', opacity: pressed ? 0.7 : 1 },
+              ]}
+            >
+              <Ionicons name="options-outline" size={15} color={Colors[colorScheme].text} />
+              <Text style={styles.headerPillText}>Budgets</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                setAddDate(toDateInputString(new Date()));
+                setAddModalVisible(true);
+              }}
+              style={({ pressed }) => [
+                styles.quickAddBtn,
+                { transform: [{ scale: pressed ? 0.96 : 1 }] },
+              ]}
+            >
+              <Ionicons name="add" size={16} color="#fff" />
+              <Text style={styles.quickAddText}>Add</Text>
+            </Pressable>
+          </View>
+
+          {/* Month Selector */}
           <View style={styles.monthSelectorRow} lightColor="transparent" darkColor="transparent">
             <View
               style={[
@@ -597,20 +609,6 @@ export default function DashboardScreen() {
                 <Ionicons name="chevron-forward" size={18} color={Colors[colorScheme].text} />
               </Pressable>
             </View>
-
-            <Pressable
-              onPress={() => {
-                setAddDate(toDateInputString(new Date()));
-                setAddModalVisible(true);
-              }}
-              style={({ pressed }) => [
-                styles.quickAddBtn,
-                { transform: [{ scale: pressed ? 0.96 : 1 }] },
-              ]}
-            >
-              <Ionicons name="add" size={16} color="#fff" />
-              <Text style={styles.quickAddText}>Add</Text>
-            </Pressable>
           </View>
 
           {hasPrevPending && (
@@ -1334,39 +1332,39 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
   },
-  headerActions: {
+  quickActionBar: {
     flexDirection: 'row',
     gap: 8,
+    marginBottom: 14,
   },
   headerPillBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: 'rgba(150,150,150,0.14)',
   },
   headerPillText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
   },
   monthSelectorRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    gap: 10,
     marginBottom: 16,
   },
   quickAddBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    justifyContent: 'center',
+    gap: 5,
     backgroundColor: '#0a84ff',
-    paddingHorizontal: 14,
     paddingVertical: 9,
-    borderRadius: 20,
+    borderRadius: 12,
   },
   quickAddText: {
     color: '#fff',
