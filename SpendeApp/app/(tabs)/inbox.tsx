@@ -64,7 +64,17 @@ function ExpenseCard({
     : [selectedCategory, ...CATEGORIES];
 
   return (
-    <View style={styles.card} lightColor="#ffffff" darkColor="#16171d">
+    <View
+      style={[
+        styles.card,
+        {
+          borderLeftWidth: 3.5,
+          borderLeftColor: meta.color,
+          backgroundColor: colorScheme === 'dark' ? 'rgba(20, 22, 31, 0.82)' : 'rgba(255, 255, 255, 0.9)',
+          ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(16px)' } as any) : {}),
+        },
+      ]}
+    >
       <View style={styles.cardHeader} lightColor="transparent" darkColor="transparent">
         <View style={styles.merchantGroup} lightColor="transparent" darkColor="transparent">
           <View style={[styles.catBadge, { backgroundColor: meta.bg }]}>
@@ -760,7 +770,7 @@ export default function InboxScreen() {
   );
 
   return (
-    <View style={styles.container} lightColor="#f8f9fa" darkColor="#0c0d12">
+    <View style={styles.container} lightColor="transparent" darkColor="transparent">
       <FlatList
         data={displayedExpenses}
         keyExtractor={(item) => item.id}

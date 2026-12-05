@@ -77,6 +77,7 @@ export default function DashboardScreen() {
   const [netBalance, setNetBalance] = useState(0); // >0 Ankita owes Mohit, <0 Mohit owes Ankita
   const [settlements, setSettlements] = useState<Transaction[]>([]);
   const [currentDate, setCurrentDate] = useState(new Date());
+  const [spenderFilter, setSpenderFilter] = useState<'All' | 'Mohit' | 'Ankita'>('All');
   const [collapsedCats, setCollapsedCats] = useState<Record<string, boolean>>({});
   const [settleModalVisible, setSettleModalVisible] = useState(false);
 
@@ -509,8 +510,37 @@ export default function DashboardScreen() {
     );
   };
 
+  const glassCardStyle = {
+    backgroundColor: isDark ? 'rgba(20, 22, 31, 0.78)' : 'rgba(255, 255, 255, 0.88)',
+    borderColor: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(0, 0, 0, 0.07)',
+    ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(16px)' } as any) : {}),
+  };
+
+  const filteredCategories = groupedCategories
+    .map((g) => {
+      if (spenderFilter === 'All') return g;
+      const txs = g.transactions.filter((t) => t.user === spenderFilter);
+      return {
+        ...g,
+        transactions: txs,
+        total: txs.reduce((s, t) => s + t.amount, 0),
+      };
+    })
+    .filter((g) => g.transactions.length > 0);
+
+  const allCollapsed =
+    filteredCategories.length > 0 && filteredCategories.every((g) => collapsedCats[g.category]);
+
+  const toggleExpandAll = () => {
+    const next: Record<string, boolean> = {};
+    filteredCategories.forEach((g) => {
+      next[g.category] = !allCollapsed;
+    });
+    setCollapsedCats(next);
+  };
+
   return (
-    <View style={styles.root} lightColor="#f8f9fa" darkColor="#0c0d12">
+    <View style={styles.root} lightColor="transparent" darkColor="transparent">
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
@@ -626,7 +656,7 @@ export default function DashboardScreen() {
 
           {/* Skeleton Loader or Hero Card */}
           {loading ? (
-            <View style={[styles.summaryCard, { height: 220, justifyContent: 'center' }]} lightColor="#ffffff" darkColor="#16171d">
+            <View style={[styles.summaryCard, glassCardStyle, { height: 220, justifyContent: 'center' }]}>
               <View style={styles.skeletonBarLg} />
               <View style={styles.skeletonBarMd} />
               <View style={styles.skeletonBarSm} />
@@ -635,12 +665,11 @@ export default function DashboardScreen() {
             <View
               style={[
                 styles.summaryCard,
+                glassCardStyle,
                 {
-                  borderColor: isDark ? 'rgba(10, 132, 255, 0.22)' : 'rgba(0, 122, 255, 0.14)',
+                  borderColor: isDark ? 'rgba(10, 132, 255, 0.28)' : 'rgba(0, 122, 255, 0.16)',
                 },
               ]}
-              lightColor="#ffffff"
-              darkColor="#16171d"
             >
               <Text style={styles.cardLabel}>COMBINED SPEND</Text>
               <Text style={styles.totalAmount}>{formatINR(total)}</Text>
@@ -676,9 +705,19 @@ export default function DashboardScreen() {
 
               <View style={styles.divider} lightColor="rgba(0,0,0,0.06)" darkColor="rgba(255,255,255,0.06)" />
 
-              {/* Mohit vs Ankita */}
+              {/* Interactive Mohit vs Ankita (tap to filter list) */}
               <View style={styles.userBreakdown} lightColor="transparent" darkColor="transparent">
-                <View style={styles.userPillRow} lightColor="transparent" darkColor="transparent">
+                <Pressable
+                  onPress={() => setSpenderFilter((prev) => (prev === 'Mohit' ? 'All' : 'Mohit'))}
+                  style={[
+                    styles.userPillRow,
+                    styles.userFilterTap,
+                    spenderFilter === 'Mohit' && {
+                      backgroundColor: 'rgba(255, 159, 10, 0.14)',
+                      borderColor: '#ff9f0a',
+                    },
+                  ]}
+                >
                   <View style={[styles.userDotBadge, { backgroundColor: '#ff9f0a' }]}>
                     <Text style={styles.userDotText}>M</Text>
                   </View>
@@ -686,9 +725,20 @@ export default function DashboardScreen() {
                     <Text style={styles.userNameSmall}>Mohit</Text>
                     <Text style={styles.userTotal}>{formatINR(mohitTotal, false)}</Text>
                   </View>
-                </View>
+                </Pressable>
 
-                <View style={[styles.userPillRow, { flexDirection: 'row-reverse' }]} lightColor="transparent" darkColor="transparent">
+                <Pressable
+                  onPress={() => setSpenderFilter((prev) => (prev === 'Ankita' ? 'All' : 'Ankita'))}
+                  style={[
+                    styles.userPillRow,
+                    styles.userFilterTap,
+                    { flexDirection: 'row-reverse' },
+                    spenderFilter === 'Ankita' && {
+                      backgroundColor: 'rgba(10, 132, 255, 0.14)',
+                      borderColor: '#0a84ff',
+                    },
+                  ]}
+                >
                   <View style={[styles.userDotBadge, { backgroundColor: '#0a84ff' }]}>
                     <Text style={styles.userDotText}>A</Text>
                   </View>
@@ -696,7 +746,7 @@ export default function DashboardScreen() {
                     <Text style={styles.userNameSmall}>Ankita</Text>
                     <Text style={styles.userTotal}>{formatINR(ankitaTotal, false)}</Text>
                   </View>
-                </View>
+                </Pressable>
               </View>
 
               <View style={styles.ratioBarContainer} lightColor="transparent" darkColor="transparent">
@@ -822,17 +872,37 @@ export default function DashboardScreen() {
             </View>
           )}
 
+          {/* Category Drawers Header + Filter Pill */}
+          {!loading && groupedCategories.length > 0 && (
+            <View style={styles.catListBar} lightColor="transparent" darkColor="transparent">
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }} lightColor="transparent" darkColor="transparent">
+                <Text style={styles.sectionHeading}>Spending by Category</Text>
+                {spenderFilter !== 'All' && (
+                  <Pressable
+                    onPress={() => setSpenderFilter('All')}
+                    style={styles.activeFilterTag}
+                  >
+                    <Text style={styles.activeFilterTagText}>{spenderFilter} only ✕</Text>
+                  </Pressable>
+                )}
+              </View>
+              <Pressable onPress={toggleExpandAll}>
+                <Text style={styles.sectionLink}>{allCollapsed ? 'Expand all' : 'Collapse all'}</Text>
+              </Pressable>
+            </View>
+          )}
+
           {/* Category Drawers */}
-          {!loading && groupedCategories.length === 0 ? (
-            <View style={styles.emptyCard} lightColor="#ffffff" darkColor="#16171d">
+          {!loading && filteredCategories.length === 0 ? (
+            <View style={[styles.emptyCard, glassCardStyle]}>
               <Ionicons name="wallet-outline" size={38} color="#8e8e93" />
               <Text style={styles.emptyTitle}>No expenses logged yet</Text>
               <Text style={styles.emptySubtext}>
-                Tap the + button below to add an expense, or forward a bank SMS.
+                Tap the + Add button above to log an expense, or forward a bank SMS.
               </Text>
             </View>
           ) : (
-            groupedCategories.map((group) => {
+            filteredCategories.map((group) => {
               const isCollapsed = !!collapsedCats[group.category];
               const budgetLimit = budgets[group.category] || 0;
               const pct = budgetLimit > 0 ? (group.total / budgetLimit) * 100 : 0;
@@ -1474,6 +1544,31 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+  },
+  userFilterTap: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  catListBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+    paddingHorizontal: 4,
+  },
+  activeFilterTag: {
+    backgroundColor: 'rgba(10, 132, 255, 0.16)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  activeFilterTagText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#0a84ff',
   },
   userDotBadge: {
     width: 34,

@@ -1,10 +1,6 @@
 import { ScrollViewStyleReset } from 'expo-router/html';
 import type { ReactNode } from 'react';
 
-// This file is web-only and used to configure the root HTML for every
-// web page during static rendering.
-// The contents of this function only run in Node.js environments and
-// do not have access to the DOM or browser APIs.
 export default function Root({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
@@ -12,36 +8,74 @@ export default function Root({ children }: { children: ReactNode }) {
         <meta charSet="utf-8" />
         <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
         <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
-
-        {/*
-          Disable body scrolling on web. This makes ScrollView components work closer to how they do on native.
-          However, body scrolling is often nice to have for mobile web. If you want to enable it, remove this line.
-        */}
+        <title>Spende Together</title>
         <ScrollViewStyleReset />
-
-        {/* Using raw CSS styles as an escape-hatch to ensure the background color never flickers in dark-mode. */}
-        <style dangerouslySetInnerHTML={{ __html: responsiveBackground }} />
-        {/* Add any additional <head> elements that you want globally available on web... */}
+        <style dangerouslySetInnerHTML={{ __html: modernStyles }} />
       </head>
       <body>{children}</body>
     </html>
   );
 }
 
-const responsiveBackground = `
+const modernStyles = `
 @font-face {
   font-family: 'ionicons';
   src: url('/fonts/Ionicons.ttf') format('truetype');
   font-display: swap;
 }
+
+* {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
 input:focus, textarea:focus {
   outline: none !important;
 }
+
 body {
-  background-color: #f8f9fa;
+  background-color: #f4f6fb;
+  background-image:
+    radial-gradient(circle at 15% 10%, rgba(10, 132, 255, 0.08), transparent 40%),
+    radial-gradient(circle at 85% 20%, rgba(255, 159, 10, 0.07), transparent 40%);
+  background-attachment: fixed;
 }
+
 @media (prefers-color-scheme: dark) {
   body {
-    background-color: #0c0d12;
+    background-color: #08090e;
+    background-image:
+      radial-gradient(circle at 12% 8%, rgba(10, 132, 255, 0.16), transparent 42%),
+      radial-gradient(circle at 88% 14%, rgba(255, 159, 10, 0.11), transparent 38%),
+      radial-gradient(circle at 50% 90%, rgba(175, 82, 222, 0.09), transparent 45%);
+    background-attachment: fixed;
   }
-}`;
+}
+
+/* Smooth modern hover & press transitions on interactive elements */
+[role="button"], button, a {
+  transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+              opacity 150ms ease,
+              background-color 180ms ease,
+              border-color 180ms ease,
+              box-shadow 180ms ease;
+  cursor: pointer;
+}
+
+[role="button"]:hover {
+  filter: brightness(1.06);
+}
+
+/* Subtle custom scrollbars on web */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(142, 142, 147, 0.28);
+  border-radius: 999px;
+}
+`;

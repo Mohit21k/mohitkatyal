@@ -1,12 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Link, Tabs } from 'expo-router';
-import { Pressable, View, Text, StyleSheet } from 'react-native';
+import { Tabs } from 'expo-router';
+import { View, Text, StyleSheet, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import Colors from '@/constants/Colors';
 import { useColorScheme } from '@/components/useColorScheme';
-import { useClientOnlyValue } from '@/components/useClientOnlyValue';
 import { supabase } from '@/lib/supabase';
 
 export default function TabLayout() {
@@ -52,30 +50,35 @@ export default function TabLayout() {
   return (
     <Tabs
       screenOptions={{
-        tabBarActiveTintColor: Colors[colorScheme].tint,
-        tabBarInactiveTintColor: '#8e8e93',
-        headerShown: useClientOnlyValue(false, true),
-        headerStyle: {
-          backgroundColor: isDark ? '#0c0d12' : '#f8f9fa',
-          borderBottomWidth: 1,
-          borderBottomColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)',
-        },
-        headerShadowVisible: false,
-        headerTitleStyle: {
-          fontWeight: '700',
-          fontSize: 17,
-        },
+        headerShown: false,
+        tabBarActiveTintColor: '#0a84ff',
+        tabBarInactiveTintColor: isDark ? '#7d7f8c' : '#8e8e93',
         tabBarStyle: {
-          backgroundColor: isDark ? '#111218' : '#ffffff',
+          position: 'absolute',
+          bottom: 14,
+          left: 16,
+          right: 16,
+          maxWidth: 520,
+          alignSelf: 'center',
+          marginHorizontal: Platform.OS === 'web' ? 'auto' : 0,
+          backgroundColor: isDark ? 'rgba(20, 22, 30, 0.92)' : 'rgba(255, 255, 255, 0.94)',
+          borderRadius: 24,
           borderTopWidth: 1,
-          borderTopColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
-          height: 68,
+          borderWidth: 1,
+          borderColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)',
+          height: 66,
           paddingTop: 6,
-          paddingBottom: 10,
+          paddingBottom: 8,
+          shadowColor: '#000',
+          shadowOffset: { width: 0, height: 10 },
+          shadowOpacity: isDark ? 0.45 : 0.12,
+          shadowRadius: 20,
+          elevation: 16,
+          ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(18px)' } as any) : {}),
         },
         tabBarLabelStyle: {
           fontSize: 11,
-          fontWeight: '600',
+          fontWeight: '700',
           lineHeight: 15,
           marginBottom: 1,
         },
@@ -85,9 +88,10 @@ export default function TabLayout() {
         name="index"
         options={{
           title: 'Dashboard',
-          headerShown: false,
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? 'grid' : 'grid-outline'} size={22} color={color} />
+            <View style={[styles.iconPill, focused && styles.iconPillActive]}>
+              <Ionicons name={focused ? 'grid' : 'grid-outline'} size={20} color={color} />
+            </View>
           ),
         }}
       />
@@ -95,10 +99,9 @@ export default function TabLayout() {
         name="inbox"
         options={{
           title: 'Inbox',
-          headerShown: false,
           tabBarIcon: ({ color, focused }) => (
-            <View style={styles.iconWrapper}>
-              <Ionicons name={focused ? 'mail' : 'mail-outline'} size={22} color={color} />
+            <View style={[styles.iconPill, focused && styles.iconPillActive]}>
+              <Ionicons name={focused ? 'mail' : 'mail-outline'} size={20} color={color} />
               {pendingCount > 0 && (
                 <View style={styles.badge}>
                   <Text style={styles.badgeText}>{pendingCount > 99 ? '99+' : pendingCount}</Text>
@@ -112,9 +115,10 @@ export default function TabLayout() {
         name="insights"
         options={{
           title: 'Insights',
-          headerShown: false,
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons name={focused ? 'stats-chart' : 'stats-chart-outline'} size={22} color={color} />
+            <View style={[styles.iconPill, focused && styles.iconPillActive]}>
+              <Ionicons name={focused ? 'stats-chart' : 'stats-chart-outline'} size={20} color={color} />
+            </View>
           ),
         }}
       />
@@ -123,15 +127,21 @@ export default function TabLayout() {
 }
 
 const styles = StyleSheet.create({
-  iconWrapper: {
+  iconPill: {
     position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
+    width: 44,
+    height: 30,
+    borderRadius: 15,
+  },
+  iconPillActive: {
+    backgroundColor: 'rgba(10, 132, 255, 0.16)',
   },
   badge: {
     position: 'absolute',
-    top: -6,
-    right: -18,
+    top: -3,
+    right: -4,
     minWidth: 18,
     height: 16,
     borderRadius: 8,
@@ -140,7 +150,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 4,
     borderWidth: 1.5,
-    borderColor: '#111218',
+    borderColor: '#14161e',
   },
   badgeText: {
     color: '#fff',
