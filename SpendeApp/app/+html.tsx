@@ -29,11 +29,19 @@ export default function Root({ children }: { children: ReactNode }) {
 }
 
 const responsiveBackground = `
+@font-face {
+  font-family: 'ionicons';
+  src: url('/fonts/Ionicons.ttf') format('truetype');
+  font-display: swap;
+}
+input:focus, textarea:focus {
+  outline: none !important;
+}
 body {
-  background-color: #fff;
+  background-color: #f8f9fa;
 }
 @media (prefers-color-scheme: dark) {
   body {
-    background-color: #000;
+    background-color: #0c0d12;
   }
 }`;

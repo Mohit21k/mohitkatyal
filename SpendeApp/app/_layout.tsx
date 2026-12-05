@@ -45,6 +45,7 @@ const SpendeLightTheme = {
 export default function RootLayout() {
   const [loaded, error] = useFonts({
     SpaceMono: require('../assets/fonts/SpaceMono-Regular.ttf'),
+    ionicons: require('../assets/fonts/Ionicons.ttf'),
   });
 
   useEffect(() => {

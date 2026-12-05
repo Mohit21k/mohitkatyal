@@ -25,6 +25,7 @@ import {
   CATEGORIES,
   getCategoryMeta,
   formatINR,
+  formatOrdinal,
   isSettlementRow,
   computeNetBalance,
   SplitType,
@@ -552,25 +553,27 @@ export default function DashboardScreen() {
               <Pressable
                 onPress={() => router.push('/search')}
                 style={({ pressed }) => [
-                  styles.iconActionBtn,
+                  styles.headerPillBtn,
                   { backgroundColor: isDark ? '#16171d' : '#ffffff', opacity: pressed ? 0.7 : 1 },
                 ]}
               >
-                <Ionicons name="search-outline" size={19} color={Colors[colorScheme].text} />
+                <Ionicons name="search-outline" size={15} color={Colors[colorScheme].text} />
+                <Text style={styles.headerPillText}>Search</Text>
               </Pressable>
               <Pressable
                 onPress={() => router.push('/budgets')}
                 style={({ pressed }) => [
-                  styles.iconActionBtn,
+                  styles.headerPillBtn,
                   { backgroundColor: isDark ? '#16171d' : '#ffffff', opacity: pressed ? 0.7 : 1 },
                 ]}
               >
-                <Ionicons name="options-outline" size={19} color={Colors[colorScheme].text} />
+                <Ionicons name="options-outline" size={15} color={Colors[colorScheme].text} />
+                <Text style={styles.headerPillText}>Budgets</Text>
               </Pressable>
             </View>
           </View>
 
-          {/* Month Selector */}
+          {/* Month Selector & Quick Add Row */}
           <View style={styles.monthSelectorRow} lightColor="transparent" darkColor="transparent">
             <View
               style={[
@@ -594,6 +597,20 @@ export default function DashboardScreen() {
                 <Ionicons name="chevron-forward" size={18} color={Colors[colorScheme].text} />
               </Pressable>
             </View>
+
+            <Pressable
+              onPress={() => {
+                setAddDate(toDateInputString(new Date()));
+                setAddModalVisible(true);
+              }}
+              style={({ pressed }) => [
+                styles.quickAddBtn,
+                { transform: [{ scale: pressed ? 0.96 : 1 }] },
+              ]}
+            >
+              <Ionicons name="add" size={16} color="#fff" />
+              <Text style={styles.quickAddText}>Add</Text>
+            </Pressable>
           </View>
 
           {hasPrevPending && (
@@ -755,7 +772,7 @@ export default function DashboardScreen() {
                         </Text>
                       </View>
                       <Text style={styles.upcomingMeta}>
-                        {bill.billing_day}th • {formatINR(bill.amount, false)}
+                        {formatOrdinal(bill.billing_day)} • {formatINR(bill.amount, false)}
                       </Text>
                     </Pressable>
                   );
@@ -926,20 +943,6 @@ export default function DashboardScreen() {
           )}
         </View>
       </ScrollView>
-
-      {/* Floating Quick-Add (+) FAB */}
-      <Pressable
-        onPress={() => {
-          setAddDate(toDateInputString(new Date()));
-          setAddModalVisible(true);
-        }}
-        style={({ pressed }) => [
-          styles.fab,
-          { transform: [{ scale: pressed ? 0.92 : 1 }] },
-        ]}
-      >
-        <Ionicons name="add" size={28} color="#fff" />
-      </Pressable>
 
       {/* QUICK ADD MANUAL EXPENSE MODAL */}
       <Modal
@@ -1335,18 +1338,40 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 8,
   },
-  iconActionBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
+  headerPillBtn: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: 'rgba(150,150,150,0.12)',
+    borderColor: 'rgba(150,150,150,0.14)',
+  },
+  headerPillText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   monthSelectorRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 10,
     marginBottom: 16,
+  },
+  quickAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#0a84ff',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 20,
+  },
+  quickAddText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '700',
   },
   monthSelector: {
     flexDirection: 'row',

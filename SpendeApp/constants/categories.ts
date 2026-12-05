@@ -86,6 +86,25 @@ export const SUPABASE_URL =
 export const SUPABASE_FUNCTIONS_URL = `${SUPABASE_URL}/functions/v1`;
 
 /**
+ * Formats a day of month with the proper English ordinal suffix (1st, 2nd, 3rd, 4th, 21st, etc.)
+ */
+export const formatOrdinal = (n: number): string => {
+  const num = Math.floor(Number(n)) || 1;
+  const mod100 = num % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${num}th`;
+  switch (num % 10) {
+    case 1:
+      return `${num}st`;
+    case 2:
+      return `${num}nd`;
+    case 3:
+      return `${num}rd`;
+    default:
+      return `${num}th`;
+  }
+};
+
+/**
  * Formats a number in Indian Rupee notation (e.g. ₹1,24,500.00 or ₹64,250)
  */
 export const formatINR = (amount: number, showDecimals = true): string => {

@@ -281,6 +281,7 @@ export default function InboxScreen() {
   const isDark = colorScheme === 'dark';
 
   const [expenses, setExpenses] = useState<PendingExpense[]>([]);
+  const [loading, setLoading] = useState(true);
   const [drafts, setDrafts] = useState<DraftSMS[]>([]);
   const [filterMode, setFilterMode] = useState<'All' | 'Mohit' | 'Ankita'>('All');
   const [isExpanded, setIsExpanded] = useState(false);
@@ -332,6 +333,7 @@ export default function InboxScreen() {
       const cached = await AsyncStorage.getItem('cached_pending_expenses');
       if (cached) setExpenses(JSON.parse(cached));
     } finally {
+      setLoading(false);
       setRefreshing(false);
     }
   }, []);
@@ -628,7 +630,23 @@ export default function InboxScreen() {
 
   const ListHeader = (
     <View style={styles.centeredContainer} lightColor="transparent" darkColor="transparent">
-      <Text style={styles.screenTitle}>Inbox & Quick Add</Text>
+      <View style={styles.topHeaderRow} lightColor="transparent" darkColor="transparent">
+        <Text style={styles.screenTitle}>Inbox</Text>
+        <Pressable
+          style={({ pressed }) => [styles.scanHeaderBtn, { opacity: pressed || isScanning ? 0.7 : 1 }]}
+          onPress={pickImage}
+          disabled={isScanning}
+        >
+          {isScanning ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
+            <>
+              <Ionicons name="camera-outline" size={16} color="#fff" />
+              <Text style={styles.scanHeaderBtnText}>Scan Receipt</Text>
+            </>
+          )}
+        </Pressable>
+      </View>
 
       {/* Filter Segmented Control */}
       <View
@@ -764,29 +782,24 @@ export default function InboxScreen() {
           />
         }
         ListEmptyComponent={
-          <View style={[styles.centeredContainer, styles.emptyState]} lightColor="transparent" darkColor="transparent">
-            <View style={styles.emptyIconCircle}>
-              <Ionicons name="checkmark-done-outline" size={32} color="#34c759" />
+          loading ? (
+            <View style={[styles.centeredContainer, styles.emptyState]} lightColor="transparent" darkColor="transparent">
+              <ActivityIndicator size="large" color="#0a84ff" />
+              <Text style={styles.emptyStateText}>Loading pending expenses...</Text>
             </View>
-            <Text style={styles.emptyStateTitle}>All caught up!</Text>
-            <Text style={styles.emptyStateText}>
-              No pending expenses for {filterMode}. Scan a receipt or paste a bank SMS above.
-            </Text>
-          </View>
+          ) : (
+            <View style={[styles.centeredContainer, styles.emptyState]} lightColor="transparent" darkColor="transparent">
+              <View style={styles.emptyIconCircle}>
+                <Ionicons name="checkmark-done-outline" size={32} color="#34c759" />
+              </View>
+              <Text style={styles.emptyStateTitle}>All caught up!</Text>
+              <Text style={styles.emptyStateText}>
+                No pending expenses for {filterMode}. Scan a receipt or paste a bank SMS above.
+              </Text>
+            </View>
+          )
         }
       />
-
-      <Pressable
-        style={({ pressed }) => [styles.fab, { transform: [{ scale: pressed ? 0.92 : 1 }] }]}
-        onPress={pickImage}
-        disabled={isScanning}
-      >
-        {isScanning ? (
-          <ActivityIndicator size="small" color="#fff" />
-        ) : (
-          <Ionicons name="camera-outline" size={24} color="#fff" />
-        )}
-      </Pressable>
     </View>
   );
 }
@@ -805,11 +818,30 @@ const styles = StyleSheet.create({
     maxWidth: 720,
     alignSelf: 'center',
   },
+  topHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
   screenTitle: {
     fontSize: 24,
     fontWeight: '800',
     letterSpacing: -0.6,
-    marginBottom: 14,
+  },
+  scanHeaderBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#0a84ff',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+  },
+  scanHeaderBtnText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '700',
   },
   toggleContainer: {
     flexDirection: 'row',

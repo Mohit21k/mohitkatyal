@@ -69,13 +69,15 @@ export default function TabLayout() {
           backgroundColor: isDark ? '#111218' : '#ffffff',
           borderTopWidth: 1,
           borderTopColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
-          height: 64,
+          height: 68,
           paddingTop: 6,
-          paddingBottom: 8,
+          paddingBottom: 10,
         },
         tabBarLabelStyle: {
           fontSize: 11,
           fontWeight: '600',
+          lineHeight: 15,
+          marginBottom: 1,
         },
       }}
     >
@@ -128,11 +130,11 @@ const styles = StyleSheet.create({
   },
   badge: {
     position: 'absolute',
-    top: -5,
-    right: -11,
-    minWidth: 17,
-    height: 17,
-    borderRadius: 9,
+    top: -6,
+    right: -18,
+    minWidth: 18,
+    height: 16,
+    borderRadius: 8,
     backgroundColor: '#ff453a',
     alignItems: 'center',
     justifyContent: 'center',
@@ -142,7 +144,7 @@ const styles = StyleSheet.create({
   },
   badgeText: {
     color: '#fff',
-    fontSize: 10,
+    fontSize: 9,
     fontWeight: '800',
   },
 });

@@ -410,8 +410,8 @@ const styles = StyleSheet.create({
   backBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 2,
-    width: 64,
+    gap: 6,
+    width: 72,
   },
   backText: {
     fontSize: 15,

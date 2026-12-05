@@ -17,7 +17,7 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { useToast } from '@/components/Toast';
 import Colors from '@/constants/Colors';
 import { checkAndLogRecurringExpenses, getEffectiveBillingDay } from '@/lib/recurring';
-import { CATEGORIES, getCategoryMeta, formatINR, isSettlementRow } from '@/constants/categories';
+import { CATEGORIES, getCategoryMeta, formatINR, formatOrdinal, isSettlementRow } from '@/constants/categories';
 
 type BudgetRow = {
   category: string;
@@ -307,15 +307,16 @@ export default function BudgetsScreen() {
                 <Text style={styles.summaryLabel}>TOTAL BUDGET PROGRESS</Text>
                 <Text style={styles.summaryValues}>
                   {formatINR(totalSpent, false)}{' '}
-                  <Text style={{ fontSize: 14, color: '#8e8e93', fontWeight: '500' }}>of</Text>{' '}
-                  {formatINR(totalBudgeted, false)}
+                  <Text style={{ fontSize: 14, color: '#8e8e93', fontWeight: '500' }}>
+                    {totalBudgeted > 0 ? `of ${formatINR(totalBudgeted, false)}` : 'spent • no limits set'}
+                  </Text>
                 </Text>
                 <View style={styles.progressBarBg} lightColor="#e5e5ea" darkColor="#262730">
                   <View
                     style={[
                       styles.progressBarFill,
                       {
-                        width: `${Math.min((totalSpent / (totalBudgeted || 1)) * 100, 100)}%`,
+                        width: totalBudgeted > 0 ? `${Math.min((totalSpent / totalBudgeted) * 100, 100)}%` : '0%',
                         backgroundColor: totalSpent > totalBudgeted && totalBudgeted > 0 ? '#ff453a' : '#34c759',
                       },
                     ]}
@@ -446,7 +447,7 @@ export default function BudgetsScreen() {
                           <View style={{ flex: 1 }} lightColor="transparent" darkColor="transparent">
                             <Text style={styles.recMerchant}>{item.merchant}</Text>
                             <Text style={styles.recSubtext}>
-                              {item.billing_day}th of month • {item.user_id === 'mohit' ? 'Mohit' : 'Ankita'} • {item.category}
+                              {formatOrdinal(item.billing_day)} of month • {item.user_id === 'mohit' ? 'Mohit' : 'Ankita'} • {item.category}
                             </Text>
                           </View>
                         </View>
@@ -631,8 +632,8 @@ const styles = StyleSheet.create({
   backBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 2,
-    width: 72,
+    gap: 6,
+    width: 76,
   },
   backText: {
     fontSize: 15,
